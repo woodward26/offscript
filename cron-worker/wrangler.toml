@@ -1,0 +1,13 @@
+# Separate Worker (NOT Pages) — cron triggers only run on Workers.
+# Deploy:  cd cron-worker && npx wrangler deploy
+# Secret:  npx wrangler secret put ANTHROPIC_API_KEY
+name = "offscript-recheck"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+[triggers]
+crons = ["0 12 * * 1"]   # every Monday 12:00 UTC
+
+[[kv_namespaces]]
+binding = "TRIPS"
+id = "PASTE_YOUR_KV_NAMESPACE_ID_HERE"   # SAME id as in ../wrangler.toml

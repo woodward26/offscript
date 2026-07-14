@@ -1,0 +1,9 @@
+name = "offscript"
+compatibility_date = "2026-07-01"
+pages_build_output_dir = "dist"
+
+# Create the namespace first:  npx wrangler kv namespace create TRIPS
+# then paste the printed id below.
+[[kv_namespaces]]
+binding = "TRIPS"
+id = "PASTE_YOUR_KV_NAMESPACE_ID_HERE"

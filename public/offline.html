@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#120E1E" />
+    <title>OffScript is offline</title>
+    <style>
+      :root{color-scheme:dark;font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+      *{box-sizing:border-box}
+      body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:radial-gradient(700px 420px at 82% 0%,#2A1B4D 0%,#120E1E 62%);color:#F2EDFF}
+      main{width:min(100%,36rem);padding:32px;border:1px solid rgba(139,108,255,.28);border-radius:24px;background:rgba(28,22,48,.72);box-shadow:0 24px 80px rgba(0,0,0,.38);text-align:center}
+      .mark{display:grid;place-items:center;width:52px;height:52px;margin:0 auto 20px;border:1px solid rgba(255,194,75,.4);border-radius:16px;background:rgba(255,194,75,.1);color:#FFC24B;font-size:24px}
+      h1{margin:0 0 10px;font-size:clamp(1.8rem,7vw,2.6rem);letter-spacing:-.04em}
+      p{margin:0 auto 24px;max-width:29rem;color:#A79DC9;line-height:1.65}
+      button{padding:13px 18px;border:0;border-radius:12px;background:linear-gradient(120deg,#FF6B4A,#8B6CFF);color:white;font:inherit;font-weight:800;cursor:pointer;box-shadow:0 10px 26px rgba(139,108,255,.25)}
+      small{display:block;margin-top:18px;color:#756C99}
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="mark" aria-hidden="true">↯</div>
+      <h1>You’re offline</h1>
+      <p>Previously opened trips remain available. Reconnect to build, refresh, vote, share, or check the latest venue changes.</p>
+      <button type="button" onclick="location.reload()">Try again</button>
+      <small>OffScript keeps your last opened itinerary ready for low-signal moments.</small>
+    </main>
+  </body>
+</html>
