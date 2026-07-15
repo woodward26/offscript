@@ -22,7 +22,7 @@ Site upgrades over the artifact: **real share links** (`yoursite.com/?t=KX7Q2M` 
 
 ## Deploy (≈15 minutes)
 
-1. **Prereqs:** a free [Cloudflare account](https://dash.cloudflare.com/sign-up) and Node 18+.
+1. **Prereqs:** a free [Cloudflare account](https://dash.cloudflare.com/sign-up) and Node 22+.
 
 2. **Install & log in**
    ```bash
