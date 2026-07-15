@@ -1,0 +1,70 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+
+const sql = readFileSync(
+  "supabase/migrations/202607150001_launch_foundation.sql",
+  "utf8",
+);
+
+describe("launch database migration", () => {
+  it.each([
+    "profiles", "credit_units", "credit_events", "trips", "planning_jobs",
+    "purchases", "stripe_events", "promotion_weeks", "promotion_redemptions",
+  ])("creates %s", (name) => {
+    expect(sql).toMatch(new RegExp(`create table public\\.${name}\\b`, "i"));
+  });
+
+  it.each([
+    "grant_initial_free_credit", "reserve_initial_job", "reserve_revision_job",
+    "release_expired_jobs", "authorize_planning_call", "complete_planning_job", "release_planning_job",
+    "grant_purchase_credits", "refund_purchase_credits", "redeem_promotion",
+  ])("defines %s", (name) => {
+    expect(sql).toMatch(new RegExp(`function public\\.${name}\\b`, "i"));
+  });
+
+  it("enables RLS on every private table", () => {
+    expect((sql.match(/enable row level security/gi) || [])).toHaveLength(9);
+  });
+
+  it("qualifies initial reservation queries against the expires_at output", () => {
+    expect(sql).toMatch(
+      /from public\.planning_jobs as pj\s+where pj\.user_id=p_user and pj\.status='reserved'/i,
+    );
+    expect(sql).toMatch(
+      /select cu\.id into v_credit from public\.credit_units as cu\s+where cu\.user_id=p_user and cu\.status='available' and \(cu\.expires_at is null or cu\.expires_at>now\(\)\)\s+order by case cu\.class when 'promotional' then 0 when 'free' then 1 else 2 end, cu\.expires_at nulls last, cu\.created_at/i,
+    );
+  });
+
+  it("qualifies the atomic revision decrement against the table", () => {
+    expect(sql).toMatch(
+      /update public\.trips as t set snapshot=p_snapshot,revisions_remaining=t\.revisions_remaining-1,updated_at=now\(\)\s+where t\.id=v_job\.trip_id and t\.owner_id=p_user and t\.revisions_remaining>0 and t\.revision_deadline>now\(\) returning \* into v_trip/i,
+    );
+    expect(sql).toMatch(
+      /t\.revision_deadline<=now\(\)[\s\S]*?raise exception 'revision_expired'/i,
+    );
+  });
+
+  it("grants release_expired_jobs to the service role", () => {
+    expect(sql).toMatch(
+      /grant execute on function public\.release_expired_jobs\(uuid\) to service_role;/i,
+    );
+  });
+
+  it("locks purchase credits deterministically before the refund status decision", () => {
+    expect(sql).toMatch(
+      /select \* into v_purchase from public\.purchases where checkout_session_id=p_session for update;[\s\S]*?perform 1 from public\.credit_units as cu\s+where cu\.user_id=v_purchase\.user_id and cu\.source_type='stripe_checkout' and cu\.source_id=p_session\s+order by cu\.id for update;[\s\S]*?select count\(\*\) into v_used/i,
+    );
+  });
+
+  it("short-circuits a different refund event for an already-refunded purchase", () => {
+    expect(sql).toMatch(
+      /if v_purchase\.status='refunded' then\s+update public\.stripe_events set status='processed',processed_at=now\(\) where event_id=p_event;\s+return 'refunded';\s+end if;[\s\S]*?insert into public\.credit_events/i,
+    );
+  });
+
+  it("locks and rejects an expired promotional credit at initial completion", () => {
+    expect(sql).toMatch(
+      /if v_job\.kind='initial' then\s+select \* into v_credit from public\.credit_units as cu\s+where cu\.id=v_job\.credit_id for update;[\s\S]*?if v_credit\.class='promotional' and v_credit\.expires_at<=now\(\) then raise exception 'credit_expired'; end if;/i,
+    );
+  });
+});
