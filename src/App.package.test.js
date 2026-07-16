@@ -71,6 +71,27 @@ describe("deployable v30 package", () => {
     expect(appSource).toContain("setRevisionInFlight(false)");
   });
 
+  it("opens authenticated Stripe pricing and reconciles a successful checkout", () => {
+    expect(appSource).toContain('import { PricingPanel }');
+    expect(appSource).toContain('import { authenticatedFetch }');
+    expect(appSource).toContain("onBuyTrips={() => setPricingOpen(true)}");
+    expect(appSource).toContain("account?.balance?.total === 0");
+    expect(appSource).toContain('authenticatedFetch(fetch, session, "/api/checkout/session"');
+    expect(appSource).toContain("window.location.href = result.url");
+    expect(appSource).toContain("[1000, 2000, 3000, 5000]");
+    expect(appSource).toContain('checkoutState !== "success"');
+    expect(appSource).toContain('params.delete("checkout")');
+    expect(appSource).toContain("window.history.replaceState");
+  });
+
+  it("guards Checkout Session creation synchronously and rejects stale account responses", () => {
+    expect(appSource).toContain("const checkoutInFlightRef = useRef(false)");
+    expect(appSource).toContain("if (!session?.access_token || checkoutInFlightRef.current) return");
+    expect(appSource).toContain("checkoutInFlightRef.current = true");
+    expect(appSource).toContain("currentSessionRef.current?.access_token !== initiatingSession.access_token");
+    expect(appSource).toContain("checkoutInFlightRef.current = false");
+  });
+
   it("checks the initiating identity before completion and publication", () => {
     expect(appSource.match(/planningSessionIsCurrent\(initiatingIdentity, currentSessionRef\.current\)/g)?.length).toBeGreaterThanOrEqual(4);
     expect(appSource).toContain("releasePlanningJob(fetch, initiatingSession");

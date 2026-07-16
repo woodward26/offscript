@@ -22,7 +22,9 @@ import {
   planningSessionIsCurrent,
   revisionIsEligible,
 } from "./features/billing/planningLifecycle.js";
+import { PricingPanel } from "./features/billing/PricingPanel.jsx";
 import { TurnstileWidget } from "./features/security/TurnstileWidget.jsx";
+import { authenticatedFetch } from "./lib/authenticatedFetch.js";
 import { getPublicConfig } from "./lib/publicConfig.js";
 
 // ---------- design tokens ----------
@@ -1093,6 +1095,12 @@ export default function OffScript() {
   const [partialPreview, setPartialPreview] = useState(false);
   const [generationInFlight, setGenerationInFlight] = useState(false);
   const [revisionInFlight, setRevisionInFlight] = useState(false);
+  const [pricingOpen, setPricingOpen] = useState(false);
+  const [checkoutBusyKey, setCheckoutBusyKey] = useState("");
+  const [checkoutError, setCheckoutError] = useState("");
+  const [checkoutNotice, setCheckoutNotice] = useState("");
+  const pricingRef = useRef(null);
+  const checkoutInFlightRef = useRef(false);
   const generationInFlightRef = useRef(false);
   const revisionInFlightRef = useRef(false);
   const currentSessionRef = useRef(session);
@@ -1118,6 +1126,103 @@ export default function OffScript() {
     setRevisionsRemaining(metadata.revisionsRemaining);
     setRevisionDeadline(metadata.revisionDeadline);
   }, [tripId, account?.activeTrip]);
+
+  useEffect(() => {
+    if (!pricingOpen) return;
+    pricingRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [pricingOpen]);
+
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const params = url.searchParams;
+    const checkoutState = params.get("checkout");
+    if (checkoutState === "cancelled") {
+      params.delete("checkout");
+      window.history.replaceState({}, "", `${url.pathname}${params.size ? `?${params}` : ""}${url.hash}`);
+      try { sessionStorage.removeItem("offscript:checkout-balance"); } catch {}
+      setPricingOpen(true);
+      setCheckoutError("Checkout was cancelled. No charge was made.");
+      return undefined;
+    }
+    if (checkoutState !== "success" || !session?.access_token) return undefined;
+
+    let active = true;
+    let timer;
+    let baseline = Number.NaN;
+    try {
+      const baselineValue = sessionStorage.getItem("offscript:checkout-balance");
+      baseline = baselineValue === null ? Number.NaN : Number(baselineValue);
+    } catch {}
+    setPricingOpen(true);
+    setCheckoutError("");
+    setCheckoutNotice("Payment received. Adding your trip credits…");
+
+    const wait = (delay) => new Promise((resolve) => { timer = setTimeout(resolve, delay); });
+    const finish = () => {
+      params.delete("checkout");
+      window.history.replaceState({}, "", `${url.pathname}${params.size ? `?${params}` : ""}${url.hash}`);
+      try { sessionStorage.removeItem("offscript:checkout-balance"); } catch {}
+    };
+
+    void (async () => {
+      let balanceChanged = false;
+      for (const delay of [1000, 2000, 3000, 5000]) {
+        await wait(delay);
+        if (!active) return;
+        try {
+          const refreshed = await refreshAccount(session);
+          const nextBalance = Number(refreshed?.balance?.total);
+          balanceChanged = Number.isFinite(nextBalance)
+            && (!Number.isFinite(baseline) ? nextBalance > 0 : nextBalance > baseline);
+          if (balanceChanged) break;
+        } catch {
+          // Stripe retries webhooks; keep polling through brief account-read failures.
+        }
+      }
+      if (!active) return;
+      finish();
+      setPricingOpen(!balanceChanged);
+      setCheckoutNotice(balanceChanged
+        ? "Your trip credits are ready."
+        : "Payment is confirmed. Credits are still syncing; refresh your account in a moment.");
+    })();
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [session?.access_token, refreshAccount]);
+
+  async function chooseTripPackage(packageKey) {
+    if (!session?.access_token || checkoutInFlightRef.current) return;
+    checkoutInFlightRef.current = true;
+    const initiatingSession = session;
+    setCheckoutBusyKey(packageKey);
+    setCheckoutError("");
+    setCheckoutNotice("");
+    try {
+      try {
+        sessionStorage.setItem("offscript:checkout-balance", String(account?.balance?.total ?? 0));
+      } catch {}
+      const result = await authenticatedFetch(fetch, session, "/api/checkout/session", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ packageKey }),
+      });
+      if (currentSessionRef.current?.access_token !== initiatingSession.access_token) {
+        throw new Error("Your account changed before checkout opened. Please try again.");
+      }
+      const checkoutUrl = new URL(result?.url);
+      if (checkoutUrl.protocol !== "https:") throw new Error("Checkout returned an unsafe address.");
+      window.location.href = result.url;
+    } catch (checkoutFailure) {
+      try { sessionStorage.removeItem("offscript:checkout-balance"); } catch {}
+      setCheckoutError(checkoutFailure?.message || "Checkout could not open. Please try again.");
+    } finally {
+      checkoutInFlightRef.current = false;
+      setCheckoutBusyKey("");
+    }
+  }
 
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
   const toggle = (k, v) => setForm((f) => ({ ...f, [k]: f[k].includes(v) ? f[k].filter((x) => x !== v) : [...f[k], v] }));
@@ -1910,9 +2015,33 @@ export default function OffScript() {
               onSignIn={requireSignIn}
               onSignOut={signOut}
               onRefresh={refreshAccount}
+              onBuyTrips={() => setPricingOpen(true)}
             />
           </div>
         </div>
+
+        {session && account && (pricingOpen || account?.balance?.total === 0) && (
+          <div ref={pricingRef} className="rise no-print" style={{ scrollMarginTop: 16 }}>
+            {account?.balance?.total === 0 && (
+              <p className="text-sm mb-2" style={{ color: T.amber, fontFamily: "'Space Grotesk',sans-serif" }}>
+                You used your available credit. Choose a pack to plan the next trip.
+              </p>
+            )}
+            <PricingPanel
+              onChoose={chooseTripPackage}
+              busyKey={checkoutBusyKey}
+              error={checkoutError}
+            />
+            {checkoutNotice && <p role="status" aria-live="polite" className="text-sm text-center mb-4" style={{ color: T.amber, fontFamily: "'Space Grotesk',sans-serif" }}>{checkoutNotice}</p>}
+            {account?.balance?.total > 0 && !checkoutBusyKey && (
+              <button type="button" onClick={() => setPricingOpen(false)}
+                className="w-full rounded-xl px-4 py-3 text-sm font-bold"
+                style={{ minHeight: 44, background: T.panelSoft, color: T.ink, border: `1px solid ${T.line}`, fontFamily: "'Space Grotesk',sans-serif" }}>
+                Keep planning with my current credits
+              </button>
+            )}
+          </div>
+        )}
 
         {/* ---------- FORM — glass command console ---------- */}
         {phase === "form" && (
