@@ -1,47 +1,28 @@
+import { requireUser } from "../_shared/auth.js";
+import { apiError, json } from "../_shared/http.js";
+import { authorizeJobCall } from "../_shared/planning.js";
+import { createAdminClient } from "../_shared/supabase.js";
+
 // POST /api/anthropic - temporary migration proxy while the DeepSeek adapter is built.
 // Credentials and rate-limit state stay on the server.
-const json = (data, status = 200) =>
-  new Response(JSON.stringify(data), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
 
 export async function onRequestPost({ request, env }) {
-  if (!env?.ANTHROPIC_API_KEY || !env?.TRIPS) {
-    return json({ error: { message: "OffScript is not configured yet." } }, 503);
-  }
-
-  // Turnstile is optional in local development and mandatory once its secret is set.
-  if (env.TURNSTILE_SECRET) {
-    try {
-      const token = request.headers.get("x-turnstile-token") || "";
-      const ip = request.headers.get("cf-connecting-ip") || "";
-      const verificationRequest = await fetch(
-        "https://challenges.cloudflare.com/turnstile/v0/siteverify",
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            secret: env.TURNSTILE_SECRET,
-            response: token,
-            remoteip: ip,
-          }),
-        },
-      );
-      const verification = await verificationRequest.json();
-
-      if (!verification.success) {
-        return json(
-          { error: { message: "Human check failed - reload the page and try again." } },
-          403,
-        );
-      }
-    } catch {
-      return json(
-        { error: { message: "Human verification is temporarily unavailable." } },
-        502,
-      );
+  let user;
+  try {
+    user = await requireUser(request, env);
+    const jobId = request.headers.get("x-planning-job") || "";
+    if (!/^[0-9a-f-]{36}$/i.test(jobId)) {
+      return apiError("JOB_REQUIRED", "Start a trip before requesting research.", 409);
     }
+    if (!env?.ANTHROPIC_API_KEY || !env?.TRIPS) {
+      return json({ error: { message: "OffScript is not configured yet." } }, 503);
+    }
+    await authorizeJobCall(createAdminClient(env), user.id, jobId);
+  } catch (error) {
+    if (["AUTH_REQUIRED", "AUTH_INVALID", "JOB_NOT_ACTIVE"].includes(error?.code)) {
+      return apiError(error.code, error.message, error.status);
+    }
+    return apiError("PROVIDER_UNAVAILABLE", "Research service is temporarily unavailable.", 503);
   }
 
   let body;
@@ -68,17 +49,11 @@ export async function onRequestPost({ request, env }) {
   try {
     const used = Number.parseInt((await env.TRIPS.get(windowKey)) || "0", 10);
     if (used >= 40) {
-      return json(
-        { error: { message: "You're planning fast! Give it a few minutes and try again." } },
-        429,
-      );
+      return json({ error: { message: "You're planning fast! Give it a few minutes and try again." } }, 429);
     }
     await env.TRIPS.put(windowKey, String(used + 1), { expirationTtl: 700 });
   } catch {
-    return json(
-      { error: { message: "Rate limiting is temporarily unavailable." } },
-      503,
-    );
+    return json({ error: { message: "Rate limiting is temporarily unavailable." } }, 503);
   }
 
   let upstream;
@@ -93,14 +68,15 @@ export async function onRequestPost({ request, env }) {
       body: JSON.stringify(body),
     });
   } catch {
-    return json(
-      { error: { message: "Research service is temporarily unavailable." } },
-      502,
-    );
+    return json({ error: { message: "Research service is temporarily unavailable." } }, 502);
   }
 
+  const headers = new Headers(upstream.headers);
+  headers.set("content-type", "application/json");
+  headers.set("cache-control", "no-store");
+  headers.delete("set-cookie");
   return new Response(upstream.body, {
     status: upstream.status,
-    headers: { "Content-Type": "application/json" },
+    headers,
   });
 }

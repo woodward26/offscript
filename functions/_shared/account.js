@@ -12,6 +12,18 @@ export async function readAccountSummary(admin, user) {
     .reduce((earliest, credit) => (!earliest || Date.parse(credit.expires_at) < Date.parse(earliest)
       ? credit.expires_at
       : earliest), null);
+  const { data: latestTrips, error: tripError } = await admin.from("trips")
+    .select("id,revisions_remaining,revision_deadline")
+    .eq("owner_id", user.id)
+    .order("created_at", { ascending: false })
+    .limit(1);
+  if (tripError) throw new Error("ACCOUNT_TRIP_READ_FAILED");
+  const latest = latestTrips?.[0];
+  const activeTrip = latest ? {
+    id: latest.id,
+    revisionsRemaining: latest.revisions_remaining,
+    revisionDeadline: latest.revision_deadline,
+  } : null;
   return {
     user,
     balance: {
@@ -21,6 +33,6 @@ export async function readAccountSummary(admin, user) {
       promotional: count("promotional"),
       promotionalExpiresAt,
     },
-    activeTrip: null,
+    activeTrip,
   };
 }

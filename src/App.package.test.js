@@ -20,6 +20,63 @@ describe("deployable v30 package", () => {
     expect(appSource).not.toContain("https://api.deepseek.com");
   });
 
+  it("gates every provider call behind an authenticated planning job", () => {
+    expect(appSource).toContain('import { TurnstileWidget }');
+    expect(appSource).toContain('import {\n  completePlanningJob,');
+    expect(appSource).toContain('authorization: `Bearer ${requestContext.accessToken}`');
+    expect(appSource).toContain('"x-planning-job": requestContext.jobId');
+    expect(appSource).toContain('async function runRevisionJob(operation)');
+    expect(appSource).toMatch(/startPlanningJob\([\s\S]*?\{ kind: "initial" \}/);
+    expect(appSource).toMatch(/startPlanningJob\([\s\S]*?\{ kind: "revision", tripId \}/);
+  });
+
+  it("keeps preview association owner-explicit across account changes", () => {
+    expect(appSource).toContain("matchingRevisionMetadata(tripId, account?.activeTrip)");
+    expect(appSource).not.toContain("setTripId(activeTrip");
+    expect(appSource).toContain("planningSessionIdentity(session)");
+    expect(appSource).toContain("currentSessionRef.current");
+    expect(appSource).toContain("clearTripAssociation()");
+  });
+
+  it("guards single-use tokens and concurrent planning starts synchronously", () => {
+    expect(appSource).toContain("beginPlanningOperation(generationInFlightRef)");
+    expect(appSource).toContain("beginPlanningOperation(revisionInFlightRef)");
+    expect(appSource).toMatch(/const turnstileToken = generationTurnstileToken;[\s\S]*?setGenerationTurnstileToken\(""\);[\s\S]*?await startPlanningJob/);
+    expect(appSource).toMatch(/const turnstileToken = revisionTurnstileToken;[\s\S]*?setRevisionTurnstileToken\(""\);[\s\S]*?await startPlanningJob/);
+    expect(appSource).toContain("disabled={!canGo || generationInFlight}");
+  });
+
+  it("gates revision controls and gives released partial previews a planner retry", () => {
+    expect(appSource).toContain("const hasRevisionAccess = revisionIsEligible({");
+    expect(appSource).toContain("revisionDeadline,");
+    expect(appSource).toContain("onRefreshDay={canRequestRevision ?");
+    expect(appSource).toContain("onResearch={canRequestRevision");
+    expect(appSource).toContain("partialPreview &&");
+    expect(appSource).toContain("Return to planner and retry");
+  });
+
+  it("checks deadline eligibility before consuming a revision token", () => {
+    expect(appSource).toMatch(/async function runRevisionJob[\s\S]*?revisionIsEligible\([\s\S]*?revisionTurnstileToken[\s\S]*?setRevisionTurnstileToken\(""\)/);
+    expect(appSource).toContain("The revision window for this trip has ended.");
+  });
+
+  it("locks direct itinerary mutations during generation and revision work", () => {
+    expect(appSource).toContain("const manualMutationLocked = generationInFlight || revisionInFlight");
+    expect(appSource.match(/planningMutationIsLocked\(generationInFlightRef, revisionInFlightRef\)/g)?.length).toBeGreaterThanOrEqual(5);
+    expect(appSource).toContain("manualMutationLocked={manualMutationLocked}");
+    expect(appSource).toContain("onClick={returnToTripForm} disabled={manualMutationLocked}");
+    expect(appSource).toContain("disabled={manualMutationLocked || !onMoveUp}");
+    expect(appSource.match(/disabled=\{manualMutationLocked\}/g)?.length).toBeGreaterThanOrEqual(3);
+    expect(appSource).toContain("setGenerationInFlight(false)");
+    expect(appSource).toContain("setRevisionInFlight(false)");
+  });
+
+  it("checks the initiating identity before completion and publication", () => {
+    expect(appSource.match(/planningSessionIsCurrent\(initiatingIdentity, currentSessionRef\.current\)/g)?.length).toBeGreaterThanOrEqual(4);
+    expect(appSource).toContain("releasePlanningJob(fetch, initiatingSession");
+    expect(appSource).toContain("Your account changed while planning");
+  });
+
   it("mounts actionable trip alerts in the itinerary workspace", () => {
     expect(appSource).toContain('import { TripAlertBanner }');
     expect(appSource).toContain("<TripAlertBanner");

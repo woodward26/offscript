@@ -86,18 +86,20 @@ export function TripAlertBanner({
         >
           View affected stop
         </button>
-        <button
-          type="button"
-          style={{
-            ...actionStyle,
-            border: "none",
-            background: `linear-gradient(120deg, ${palette.coral}, ${palette.violet})`,
-            color: "#fff",
-          }}
-          onClick={() => onRefreshDay?.(first.name)}
-        >
-          Refresh affected day
-        </button>
+        {onRefreshDay && (
+          <button
+            type="button"
+            style={{
+              ...actionStyle,
+              border: "none",
+              background: `linear-gradient(120deg, ${palette.coral}, ${palette.violet})`,
+              color: "#fff",
+            }}
+            onClick={() => onRefreshDay(first.name)}
+          >
+            Refresh affected day
+          </button>
+        )}
         <button
           type="button"
           aria-label="Dismiss trip alert"

@@ -1,11 +1,13 @@
-import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { TripAlertBanner } from "./TripAlertBanner.jsx";
 
 const alert = {
   at: 123,
   changed: [{ name: "Club Test", note: "Lineup moved" }],
 };
+
+afterEach(cleanup);
 
 describe("TripAlertBanner", () => {
   it("shows a change and exposes recovery actions", () => {
@@ -43,5 +45,11 @@ describe("TripAlertBanner", () => {
       <TripAlertBanner alert={{ at: 123, changed: [] }} />,
     );
     expect(container).toBeEmptyDOMElement();
+  });
+
+  it("keeps viewing available but hides refresh for an unassociated preview", () => {
+    render(<TripAlertBanner alert={alert} onViewStop={vi.fn()} onDismiss={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "View affected stop" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Refresh affected day" })).not.toBeInTheDocument();
   });
 });

@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { DevDiagnostics } from "./dev/DevDiagnostics.jsx";
 import { TripAlertBanner } from "./features/alerts/TripAlertBanner.jsx";
 import {
@@ -8,6 +8,22 @@ import {
 import { canOpenTripCode } from "./features/trips/tripCode.js";
 import { AccountMenu } from "./features/auth/AccountMenu.jsx";
 import { useAuth } from "./features/auth/AuthProvider.jsx";
+import {
+  completePlanningJob,
+  releasePlanningJob,
+  startPlanningJob,
+} from "./features/billing/planningJobs.js";
+import {
+  beginPlanningOperation,
+  endPlanningOperation,
+  matchingRevisionMetadata,
+  planningMutationIsLocked,
+  planningSessionIdentity,
+  planningSessionIsCurrent,
+  revisionIsEligible,
+} from "./features/billing/planningLifecycle.js";
+import { TurnstileWidget } from "./features/security/TurnstileWidget.jsx";
+import { getPublicConfig } from "./lib/publicConfig.js";
 
 // ---------- design tokens ----------
 const T = {
@@ -333,7 +349,7 @@ const STOP_SCHEMA = `{"time":"7:30 PM","name":"Place","type":"food|drinks|club|a
 const OUTPUT_RULES = (useSearch, origin = "downtown") => `Every stop: "alt" = EXACTLY 3 alternatives (same category, nearby, researched — no filler). "walk" stops: 2 alts + "route":[4-6 real waypoints in walking order]. "go" = from previous stop (first stop: from ${origin}). ${useSearch ? "Max 3 quick searches, then output JSON immediately." : "Output JSON immediately."} ONLY the JSON — no commentary, no summary. Every string very short.`;
 
 // ---------- generic research call: retries with search ×2, then knowledge-only; handles pause_turn; salvages truncation ----------
-async function researchJSON(buildPrompt, validate) {
+async function researchJSON(buildPrompt, validate, requestContext) {
   async function callOnce(useSearch) {
     let messages = [{ role: "user", content: buildPrompt(useSearch) }];
     let data = null;
@@ -346,7 +362,7 @@ async function researchJSON(buildPrompt, validate) {
 
       const res = await fetch("/api/anthropic", {
         method: "POST",
-        headers: apiHeaders(),
+        headers: apiHeaders(requestContext),
         body: JSON.stringify(body),
       });
 
@@ -403,7 +419,7 @@ async function researchJSON(buildPrompt, validate) {
 }
 
 // ---------- city matchmaker: picks a destination when the user is just exploring ----------
-async function pickCityCall(form) {
+async function pickCityCall(form, requestContext) {
   const group = `${form.males} guys, ${form.females} girls${form.kids > 0 ? `, ${form.kids} kids` : ""}, ages ${form.ageRanges.join(" & ") || "mixed"}`;
   const wants = [...form.vibes.filter((v) => v !== "Other"), form.otherVibe.trim()].filter(Boolean).join(", ") || "a great time";
   const buildPrompt = (useSearch) => `You are a travel matchmaker with impeccable taste.
@@ -417,12 +433,12 @@ Consider the season and weather on those exact dates, events happening then, and
 Respond with ONLY JSON: {"city":"City, Country or State","why":"max 15 words — why this city, these dates, this group"}`;
   const { parsed } = await researchJSON(buildPrompt, (p) => {
     if (!p.city || typeof p.city !== "string") throw new Error("No city picked");
-  });
+  }, requestContext);
   return { city: parsed.city, why: parsed.why || "" };
 }
 
 // ---------- PHASE 1: trip architect — one call plans the whole trip skeleton ----------
-async function architectTrip({ form, dateList, avoidNames = [] }) {
+async function architectTrip({ form, dateList, avoidNames = [] }, requestContext) {
   const allDates = dateList.join("; ");
   const ctx = buildContext(form, allDates);
   const buildPrompt = (useSearch) => `Elite trip architect for ${form.city} — you design trips locals envy.
@@ -441,7 +457,7 @@ ONLY a JSON object, no markdown, no preamble:
   const { parsed, live } = await researchJSON(buildPrompt, (p) => {
     if (!Array.isArray(p.days) || p.days.length !== dateList.length) throw new Error("Skeleton came back incomplete");
     if (p.days.some((d) => !Array.isArray(d.stops) || !d.stops.length)) throw new Error("Skeleton has empty days");
-  });
+  }, requestContext);
 
   return {
     carRental: parsed.carRental || null,
@@ -458,7 +474,7 @@ ONLY a JSON object, no markdown, no preamble:
 }
 
 // ---------- PHASE 2: parallel day enrichment — details, alternatives, transit for a fixed skeleton ----------
-async function enrichDay({ form, day, dayNum, totalDays }) {
+async function enrichDay({ form, day, dayNum, totalDays }, requestContext) {
   const ctx = buildContext(form, day.date);
   const skeleton = day.stops.map((s) => `${s.time} — ${s.name} (${s.type}, ${s.area})`).join("\n");
   const buildPrompt = (useSearch) => `${FIXER_INTRO(form.city)}
@@ -477,12 +493,12 @@ Same ${day.stops.length} stops, same order. "phr": ONLY if the local language is
 
   const { parsed, live } = await researchJSON(buildPrompt, (p) => {
     if (!Array.isArray(p.stops) || !p.stops.length) throw new Error("Enrichment came back empty");
-  });
+  }, requestContext);
   return { stops: parsed.stops, phr: Array.isArray(parsed.phr) ? parsed.phr.slice(0, 4) : null, live };
 }
 
 // ---------- single-day generator: powers day refresh + the fallback path if the architect fails ----------
-async function generateSingleDay({ form, date, dayNum, totalDays, avoid = [] }) {
+async function generateSingleDay({ form, date, dayNum, totalDays, avoid = [] }, requestContext) {
   const ctx = buildContext(form, date);
   const buildPrompt = (useSearch) => `${FIXER_INTRO(form.city)}
 ${useSearch ? SEARCH_INTRO(form.city, date) : ""}
@@ -501,12 +517,12 @@ ${OUTPUT_RULES(useSearch, form.hotel && form.hotel.trim() ? form.hotel.trim() : 
 
   const { parsed, live } = await researchJSON(buildPrompt, (p) => {
     if (!Array.isArray(p.stops) || !p.stops.length) throw new Error("Plan came back empty");
-  });
+  }, requestContext);
   return { date, theme: parsed.theme || "Your day", wx: parsed.wx || null, stops: parsed.stops, live, enriched: true };
 }
 
 // ---------- single-stop research: fills in real details after a swap (one cheap call) ----------
-async function enrichStop({ form, day, stop, dayNum }) {
+async function enrichStop({ form, day, stop, dayNum }, requestContext) {
   const ctx = buildContext(form, day.date);
   const buildPrompt = (useSearch) => `${FIXER_INTRO(form.city)}
 ${useSearch ? SEARCH_INTRO(form.city, day.date) : ""}
@@ -519,12 +535,12 @@ ${STOP_SCHEMA}
 "alt" = EXACTLY 3 alternatives (same category, nearby, researched). Omit "go". ${useSearch ? "Max 2 quick searches, then output JSON immediately." : "Output JSON immediately."} ONLY the JSON. Every string very short.`;
   const { parsed, live } = await researchJSON(buildPrompt, (p) => {
     if (!p.name || typeof p.name !== "string") throw new Error("Stop research came back empty");
-  });
+  }, requestContext);
   return { stop: parsed, live };
 }
 
 // ---------- day fixer: re-times a manually edited day + rebuilds transit (one cheap call) ----------
-async function fixDayCall({ form, day }) {
+async function fixDayCall({ form, day }, requestContext) {
   const list = day.stops.map((s, i) => `${i + 1}. ${s.name} (${s.type}, ${s.area})`).join("\n");
   const buildPrompt = () => `${FIXER_INTRO(form.city)}
 Day in ${form.city} on ${day.date} was manually reordered. Stops in FINAL order:
@@ -536,12 +552,12 @@ ONLY a JSON object, no markdown, no preamble:
 Exactly ${day.stops.length} entries, same order. First stop's "go" = from ${form.hotel && form.hotel.trim() ? form.hotel.trim() : "downtown"}. No searches needed — output JSON immediately. ONLY the JSON.`;
   const { parsed } = await researchJSON(buildPrompt, (p) => {
     if (!Array.isArray(p.stops) || p.stops.length !== day.stops.length) throw new Error("Fix came back incomplete");
-  });
+  }, requestContext);
   return parsed.stops;
 }
 
 // ---------- trip tweaker: redesigns ONLY the days a request touches ----------
-async function tweakCall({ form, days, note }) {
+async function tweakCall({ form, days, note }, requestContext) {
   const cur = days.map((d, i) => `Day ${i + 1} (${d.date}) — ${d.theme}${d.wx?.s ? ` · wx: ${d.wx.s}` : ""}:
 ${d.stops.map((st) => `  ${st.time} ${st.name} (${st.type}, ${st.area})`).join("\n")}`).join("\n");
   const ctx = buildContext(form, `${form.startDate} → ${form.endDate}`);
@@ -561,7 +577,7 @@ ONLY a JSON object, no markdown, no preamble:
   const { parsed } = await researchJSON(buildPrompt, (p) => {
     if (!Array.isArray(p.days) || !p.days.length) throw new Error("Tweak came back empty");
     if (p.days.some((d) => !d.i || d.i < 1 || d.i > days.length || !Array.isArray(d.stops) || d.stops.length < 3)) throw new Error("Tweak has bad days");
-  });
+  }, requestContext);
   return parsed.days;
 }
 
@@ -571,14 +587,20 @@ const MODEL_CANDIDATES = ["claude-sonnet-4-6", "claude-sonnet-4-5", "claude-3-7-
 let ACTIVE_MODEL = null;
 let USE_VERSION_HEADER = false;
 
-function apiHeaders() {
+function apiHeaders(requestContext) {
   const h = { "Content-Type": "application/json" };
+  h.authorization = `Bearer ${requestContext.accessToken}`;
+  h["x-planning-job"] = requestContext.jobId;
   if (USE_VERSION_HEADER) h["anthropic-version"] = "2023-06-01";
   return h;
 }
 
-async function tinyCall(model, withVersionHeader) {
-  const headers = { "Content-Type": "application/json" };
+async function tinyCall(model, withVersionHeader, requestContext) {
+  const headers = {
+    "Content-Type": "application/json",
+    authorization: `Bearer ${requestContext.accessToken}`,
+    "x-planning-job": requestContext.jobId,
+  };
   if (withVersionHeader) headers["anthropic-version"] = "2023-06-01";
   const res = await fetch("/api/anthropic", {
     method: "POST",
@@ -592,14 +614,14 @@ async function tinyCall(model, withVersionHeader) {
   if (!res.ok) throw new Error(`status ${res.status}`);
 }
 
-async function findWorkingConfig(onProgress) {
+async function findWorkingConfig(onProgress, requestContext) {
   if (ACTIVE_MODEL) return;
   const report = [];
   for (const m of MODEL_CANDIDATES) {
     for (const withHeader of [false, true]) {
       try {
         onProgress?.(`Testing connection: ${m}${withHeader ? " + version header" : ""}…`);
-        await tinyCall(m, withHeader);
+        await tinyCall(m, withHeader, requestContext);
         ACTIVE_MODEL = m;
         USE_VERSION_HEADER = withHeader;
         console.log(`Connection OK with ${m}, versionHeader=${withHeader}`);
@@ -723,7 +745,7 @@ function StopLink({ label, url }) {
   );
 }
 
-function Stop({ stop, last, city, date, covers = 0, isoDate = "", onUndo = null, claim = "", onClaim = null, spent = null, onLog = null, voteCount = 0, voted = false, onVote = null, onSwap = null, onMoveUp = null, onMoveDown = null, onResearch = null, researching = false, isNow = false, anchorId = undefined }) {
+function Stop({ stop, last, city, date, covers = 0, isoDate = "", onUndo = null, claim = "", onClaim = null, spent = null, onLog = null, voteCount = 0, voted = false, onVote = null, onSwap = null, onMoveUp = null, onMoveDown = null, onResearch = null, researching = false, manualMutationLocked = false, isNow = false, anchorId = undefined }) {
   const tone = BUZZ_COLOR[buzzTone(stop.buzz)];
   const railBtn = { background: T.panelSoft, border: `1px solid ${T.line}`, color: T.inkDim, borderRadius: 6, width: 24, height: 20, fontSize: 10, lineHeight: 1, cursor: "pointer" };
   return (
@@ -738,10 +760,10 @@ function Stop({ stop, last, city, date, covers = 0, isoDate = "", onUndo = null,
         </div>
         {(onMoveUp || onMoveDown) && (
           <div className="flex gap-1 mt-1.5 no-print">
-            <button onClick={onMoveUp || undefined} disabled={!onMoveUp} aria-label="Move venue to earlier slot"
-              style={{ ...railBtn, opacity: onMoveUp ? 1 : 0.25, cursor: onMoveUp ? "pointer" : "default" }}>▲</button>
-            <button onClick={onMoveDown || undefined} disabled={!onMoveDown} aria-label="Move venue to later slot"
-              style={{ ...railBtn, opacity: onMoveDown ? 1 : 0.25, cursor: onMoveDown ? "pointer" : "default" }}>▼</button>
+            <button onClick={onMoveUp || undefined} disabled={manualMutationLocked || !onMoveUp} aria-disabled={manualMutationLocked || !onMoveUp} aria-label="Move venue to earlier slot"
+              style={{ ...railBtn, opacity: onMoveUp && !manualMutationLocked ? 1 : 0.25, cursor: onMoveUp && !manualMutationLocked ? "pointer" : "default" }}>▲</button>
+            <button onClick={onMoveDown || undefined} disabled={manualMutationLocked || !onMoveDown} aria-disabled={manualMutationLocked || !onMoveDown} aria-label="Move venue to later slot"
+              style={{ ...railBtn, opacity: onMoveDown && !manualMutationLocked ? 1 : 0.25, cursor: onMoveDown && !manualMutationLocked ? "pointer" : "default" }}>▼</button>
           </div>
         )}
         {!last && <div className="flex-1 w-px my-1 rail-line" style={{ background: `linear-gradient(${T.line}, transparent)` }} />}
@@ -773,7 +795,7 @@ function Stop({ stop, last, city, date, covers = 0, isoDate = "", onUndo = null,
             </div>
             <div className="flex items-center gap-1.5 shrink-0 no-print">
               {onUndo && (
-                <button onClick={onUndo} aria-label="Undo stop research" title="Back to the previous pick"
+                <button onClick={onUndo} disabled={manualMutationLocked} aria-disabled={manualMutationLocked} aria-label="Undo stop research" title="Back to the previous pick"
                   className="text-xs font-bold px-2 py-1 rounded-lg no-print"
                   style={{ color: T.amber, background: T.panelSoft, border: `1px solid ${T.line}`, fontFamily: "'Space Grotesk',sans-serif", cursor: "pointer" }}>
                   ↩
@@ -902,7 +924,7 @@ function Stop({ stop, last, city, date, covers = 0, isoDate = "", onUndo = null,
                     </span>
                     <span className="flex items-center gap-2 shrink-0">
                       {onSwap && (
-                        <button onClick={() => onSwap(k)} aria-label={`Swap in ${al.n}`}
+                        <button onClick={() => onSwap(k)} disabled={manualMutationLocked} aria-disabled={manualMutationLocked} aria-label={`Swap in ${al.n}`}
                           className="font-bold px-2 py-0.5 rounded"
                           style={{ color: "#fff", background: "linear-gradient(120deg,#FF6B4A,#8B6CFF)", border: "none", cursor: "pointer" }}>
                           ⇄ Use this
@@ -1035,6 +1057,11 @@ function TravelEssentials({ form, meta, days = [] }) {
   );
 }
 
+function planningTurnstileSiteKey() {
+  try { return getPublicConfig().turnstileSiteKey; }
+  catch { return ""; }
+}
+
 // ---------- main ----------
 export default function OffScript() {
   const {
@@ -1056,6 +1083,41 @@ export default function OffScript() {
   const [progress, setProgress] = useState("");
   const [error, setError] = useState("");
   const [refreshing, setRefreshing] = useState(-1);
+  const [generationTurnstileToken, setGenerationTurnstileToken] = useState("");
+  const [generationWidgetKey, setGenerationWidgetKey] = useState(0);
+  const [revisionTurnstileToken, setRevisionTurnstileToken] = useState("");
+  const [revisionWidgetKey, setRevisionWidgetKey] = useState(0);
+  const [tripId, setTripId] = useState(null);
+  const [revisionsRemaining, setRevisionsRemaining] = useState(0);
+  const [revisionDeadline, setRevisionDeadline] = useState(null);
+  const [partialPreview, setPartialPreview] = useState(false);
+  const [generationInFlight, setGenerationInFlight] = useState(false);
+  const [revisionInFlight, setRevisionInFlight] = useState(false);
+  const generationInFlightRef = useRef(false);
+  const revisionInFlightRef = useRef(false);
+  const currentSessionRef = useRef(session);
+  const priorSessionIdentityRef = useRef(planningSessionIdentity(session));
+  currentSessionRef.current = session;
+  const turnstileSiteKey = planningTurnstileSiteKey();
+
+  function clearTripAssociation() {
+    setTripId(null);
+    setRevisionsRemaining(0);
+    setRevisionDeadline(null);
+  }
+
+  useEffect(() => {
+    const nextIdentity = planningSessionIdentity(session);
+    if (priorSessionIdentityRef.current !== nextIdentity) clearTripAssociation();
+    priorSessionIdentityRef.current = nextIdentity;
+  }, [session?.user?.id, session?.access_token]);
+
+  useEffect(() => {
+    const metadata = matchingRevisionMetadata(tripId, account?.activeTrip);
+    if (!metadata) return;
+    setRevisionsRemaining(metadata.revisionsRemaining);
+    setRevisionDeadline(metadata.revisionDeadline);
+  }, [tripId, account?.activeTrip]);
 
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
   const toggle = (k, v) => setForm((f) => ({ ...f, [k]: f[k].includes(v) ? f[k].filter((x) => x !== v) : [...f[k], v] }));
@@ -1071,6 +1133,13 @@ export default function OffScript() {
   const showDietary = form.vibes.some((v) => FOOD_TRIGGERS.includes(v));
 
   const canGo = (form.city.trim() || form.surprise) && form.startDate && form.endDate && form.endDate >= form.startDate;
+  const hasRevisionAccess = revisionIsEligible({
+    tripId,
+    revisionsRemaining,
+    revisionDeadline,
+  });
+  const canRequestRevision = hasRevisionAccess && !revisionInFlight;
+  const manualMutationLocked = generationInFlight || revisionInFlight;
 
   // ---------- 📍 live mode: turns the plan into a during-the-trip companion ----------
   const [live, setLive] = useState(false);
@@ -1161,6 +1230,7 @@ export default function OffScript() {
       const m = devMockTrip();
       setForm((f) => ({ ...f, ...m.form }));
       setTripMeta(m.tripMeta); setDays(m.days);
+      clearTripAssociation(); setPartialPreview(false);
       setError(""); setPhase("done"); setShareState("idle"); setShareCode(""); setActiveCode("DEV");
       setLoadErr(""); setLoadingCode(false);
       return;
@@ -1174,6 +1244,7 @@ export default function OffScript() {
       setForm((f) => ({ ...f, ...data.form }));
       setTripMeta(data.tripMeta || null);
       setDays(data.days);
+      clearTripAssociation(); setPartialPreview(false);
       setError(""); setPhase("done"); setShareState("idle"); setShareCode("");
       setActiveCode(code);
       refreshVotes(code); refreshClaims(code);
@@ -1279,17 +1350,74 @@ export default function OffScript() {
     } catch (e) { console.error("vote sync failed:", e); }
   }
 
+  function publishPlanningCompletion(result) {
+    setTripId(result.tripId);
+    setRevisionsRemaining(result.revisionsRemaining);
+    setRevisionDeadline(result.revisionDeadline);
+    void refreshAccount(currentSessionRef.current).catch(() => {});
+  }
+
+  function resetToPlanner() {
+    setPhase("form");
+    setDays([]);
+    setTripMeta(null);
+    setPartialPreview(false);
+    clearTripAssociation();
+    setError("");
+  }
+
+  function returnToTripForm() {
+    if (planningMutationIsLocked(generationInFlightRef, revisionInFlightRef)) return;
+    setPhase("form");
+  }
+
+  function planningSessionChangedError() {
+    return Object.assign(new Error("Your account changed while planning. The result stayed with the account that started it."), {
+      code: "PLANNING_SESSION_CHANGED",
+    });
+  }
+
   // run a generator; if the very first call of the session fails, run the connection doctor once and retry
-  async function withDoctor(fn) {
-    try { return await fn(); }
+  async function withDoctor(fn, requestContext) {
+    try { return await fn(requestContext); }
     catch (e) {
       if (ACTIVE_MODEL) throw e;
-      await findWorkingConfig(setProgress);
-      return await fn();
+      await findWorkingConfig(setProgress, requestContext);
+      return await fn(requestContext);
     }
   }
 
   async function build() {
+    if (!beginPlanningOperation(generationInFlightRef)) return;
+    setGenerationInFlight(true);
+    const initiatingSession = session;
+    const initiatingIdentity = planningSessionIdentity(initiatingSession);
+    try {
+      if (!requireSignIn()) return;
+      if (!generationTurnstileToken) {
+        setError("Complete the human check before building your itinerary.");
+        return;
+      }
+      const turnstileToken = generationTurnstileToken;
+      setGenerationTurnstileToken("");
+      setGenerationWidgetKey((key) => key + 1);
+      let planningJob;
+      try {
+        planningJob = await startPlanningJob(
+          fetch,
+          initiatingSession,
+          { kind: "initial" },
+          turnstileToken,
+        );
+      } catch (e) {
+        setError(e.message || "Planning could not be started.");
+        return;
+      }
+    const requestContext = { accessToken: initiatingSession.access_token, jobId: planningJob.jobId };
+    let completed = false;
+    let planSnapshot = null;
+    let planMeta = null;
+    clearTripAssociation(); setPartialPreview(false);
     setError(""); setDays([]); setTripMeta(null); setPhase("loading");
     setShareState("idle"); setShareCode(""); setShareText("");
     setActiveCode(""); setVotes({}); setMyVotes({});
@@ -1319,11 +1447,12 @@ export default function OffScript() {
       // PHASE 0 — pick a city if they're just exploring (re-rolls if the last one was auto-picked)
       if (form.surprise && (!form.city.trim() || autoPicked)) {
         setProgress("🎲 Picking your perfect city for those dates…");
-        const pick = await withDoctor(() => pickCityCall(form));
+        const pick = await withDoctor((context) => pickCityCall(form, context), requestContext);
         effForm = { ...effForm, city: pick.city };
         setForm(effForm);
         setAutoPicked(true);
-        setTripMeta({ cityWhy: pick.why });
+        planMeta = { cityWhy: pick.why };
+        setTripMeta(planMeta);
       }
 
       // PHASE 1 — architect the trip in ≤5-day parts (keeps each response inside the token cap)
@@ -1335,11 +1464,15 @@ export default function OffScript() {
         setProgress(chunks.length > 1
           ? `🧠 Designing your ${dateList.length}-day ${effForm.city} trip — part ${c + 1} of ${chunks.length}…`
           : `🧠 Designing your ${dateList.length}-day ${effForm.city} trip — venues, neighborhoods, events, weather…`);
-        const part = await withDoctor(() => architectTrip({ form: effForm, dateList: chunks[c], avoidNames: avoidAll }));
+        const part = await withDoctor(
+          (context) => architectTrip({ form: effForm, dateList: chunks[c], avoidNames: avoidAll }, context),
+          requestContext,
+        );
         avoidAll.push(...part.days.flatMap((d) => d.stops.map((st) => st.name)));
         skel = skel ? { ...skel, days: [...skel.days, ...part.days] } : part;
       }
-      setTripMeta((m) => ({ ...(m || {}), carRental: skel.carRental, stayArea: skel.stayArea }));
+      planMeta = { ...(planMeta || {}), carRental: skel.carRental, stayArea: skel.stayArea };
+      setTripMeta(planMeta);
       setDays(skel.days);
       setPhase("done"); // skeleton renders immediately; details stream in below
 
@@ -1350,7 +1483,10 @@ export default function OffScript() {
         while (queue.length) {
           const { d, i } = queue.shift();
           try {
-            const { stops, phr, live } = await enrichDay({ form: effForm, day: d, dayNum: i + 1, totalDays: skel.days.length });
+            const { stops, phr, live } = await enrichDay(
+              { form: effForm, day: d, dayNum: i + 1, totalDays: skel.days.length },
+              requestContext,
+            );
             results[i] = { ...d, stops, live, enriched: true };
             setDays((ds) => ds.map((x, j) => (j === i && x.enriched === false ? { ...x, stops, phr: phr || x.phr, live, enriched: true } : x)));
           } catch (e) {
@@ -1361,39 +1497,155 @@ export default function OffScript() {
       };
       await Promise.all(Array.from({ length: Math.min(3, queue.length) }, worker));
       const finalDays = skel.days.map((d, i) => results[i] || { ...d, enriched: "failed" });
-      if (finalDays.some((d) => d.enriched === true)) {
-        saveToHistory(effForm, finalDays, { carRental: skel.carRental, stayArea: skel.stayArea });
-      }
+      planSnapshot = {
+        form: effForm,
+        days: cleanDays(finalDays),
+        meta: planMeta,
+      };
     } catch (e) {
       // architect failed entirely — fall back to the proven one-day-at-a-time pipeline
       console.error("Trip architect failed, falling back to sequential:", e);
-      if (!effForm.city.trim()) { setPhase("form"); setError(e.message || "Couldn't pick a city — try entering one."); return; }
+      if (!effForm.city.trim()) {
+        setPhase("form");
+        setError(e.message || "Couldn't pick a city — try entering one.");
+        await releasePlanningJob(fetch, initiatingSession, planningJob.jobId, "INITIAL_PLANNING_FAILED").catch(() => {});
+        return;
+      }
       const built = [];
       try {
         for (let i = 0; i < dateList.length; i++) {
           setProgress(`Day ${i + 1} of ${dateList.length} — ${LOADING_LINES[i % LOADING_LINES.length]}`);
           const avoid = built.flatMap((d) => d.stops.map((s) => s.name));
-          const day = await generateSingleDay({ form: effForm, date: dateList[i], dayNum: i + 1, totalDays: dateList.length, avoid });
+          const day = await generateSingleDay(
+            { form: effForm, date: dateList[i], dayNum: i + 1, totalDays: dateList.length, avoid },
+            requestContext,
+          );
           built.push(day);
           setDays([...built]);
         }
         setPhase("done");
-        saveToHistory(effForm, built, null);
+        planSnapshot = { form: effForm, days: cleanDays(built), meta: planMeta };
       } catch (e2) {
         console.error(e2);
-        if (built.length) { setPhase("done"); setError("Some days couldn't be planned — hit refresh on a day to retry."); }
+        if (built.length) {
+          setPhase("done");
+          setPartialPreview(true);
+          setError("Some days couldn't be planned. Return to the planner to retry the full trip.");
+        }
         else { setPhase("form"); setError(e2.message || "Unknown error — try again in a moment."); }
       }
+    }
+    try {
+      if (!planningSessionIsCurrent(initiatingIdentity, currentSessionRef.current)) {
+        throw planningSessionChangedError();
+      }
+      if (planSnapshot) {
+        const result = await completePlanningJob(
+          fetch,
+          initiatingSession,
+          planningJob.jobId,
+          planSnapshot,
+        );
+        completed = true;
+        if (!planningSessionIsCurrent(initiatingIdentity, currentSessionRef.current)) {
+          throw planningSessionChangedError();
+        }
+        publishPlanningCompletion(result);
+        setPartialPreview(false);
+        saveToHistory(planSnapshot.form, planSnapshot.days, planSnapshot.meta);
+      }
+    } catch (e) {
+      setDays([]);
+      setTripMeta(null);
+      setPhase("form");
+      setError(e.message || "The itinerary could not be saved. Please try again.");
+    } finally {
+      if (!completed) {
+        await releasePlanningJob(
+          fetch,
+          initiatingSession,
+          planningJob.jobId,
+          "INITIAL_PLANNING_FAILED",
+        ).catch(() => {});
+      }
+    }
+    } finally {
+      endPlanningOperation(generationInFlightRef);
+      setGenerationInFlight(false);
+    }
+  }
+
+  async function runRevisionJob(operation) {
+    if (!beginPlanningOperation(revisionInFlightRef)) {
+      throw new Error("A revision is already in progress.");
+    }
+    setRevisionInFlight(true);
+    const initiatingSession = session;
+    const initiatingIdentity = planningSessionIdentity(initiatingSession);
+    try {
+      if (!requireSignIn()) throw new Error("Sign in to revise this trip.");
+      if (!tripId) throw new Error("Build an itinerary before requesting a revision.");
+      if (!revisionIsEligible({ tripId, revisionsRemaining, revisionDeadline })) {
+        throw new Error("The revision window for this trip has ended.");
+      }
+      if (!revisionTurnstileToken) {
+        throw new Error("Complete the human check before requesting a revision.");
+      }
+      const turnstileToken = revisionTurnstileToken;
+      setRevisionTurnstileToken("");
+      setRevisionWidgetKey((key) => key + 1);
+      const planningJob = await startPlanningJob(
+        fetch,
+        initiatingSession,
+        { kind: "revision", tripId },
+        turnstileToken,
+      );
+      const requestContext = { accessToken: initiatingSession.access_token, jobId: planningJob.jobId };
+      let completed = false;
+      try {
+      const nextDays = await operation(requestContext);
+        if (!planningSessionIsCurrent(initiatingIdentity, currentSessionRef.current)) {
+          throw planningSessionChangedError();
+        }
+        const result = await completePlanningJob(fetch, initiatingSession, planningJob.jobId, {
+          form,
+          days: cleanDays(nextDays),
+          meta: tripMeta,
+        });
+        completed = true;
+        if (!planningSessionIsCurrent(initiatingIdentity, currentSessionRef.current)) {
+          throw planningSessionChangedError();
+        }
+        publishPlanningCompletion(result);
+        setDays(nextDays);
+        return nextDays;
+      } catch (error) {
+        if (!completed) {
+          const failureCode = /^[A-Za-z0-9_]{1,80}$/.test(error?.code || "")
+            ? error.code
+            : "REVISION_FAILED";
+          await releasePlanningJob(fetch, initiatingSession, planningJob.jobId, failureCode).catch(() => {});
+        }
+        throw error;
+      }
+    } finally {
+      endPlanningOperation(revisionInFlightRef);
+      setRevisionInFlight(false);
     }
   }
 
   async function refreshDay(i) {
     setRefreshing(i); setError("");
     try {
-      const avoid = days.flatMap((d) => d.stops.map((s) => s.name));
-      const fresh = await generateSingleDay({ form, date: days[i].date, dayNum: i + 1, totalDays: days.length, avoid });
-      const prev = { ...days[i] }; delete prev.prev; delete prev.fromRefresh;
-      setDays((ds) => ds.map((d, j) => (j === i ? { ...fresh, fromRefresh: true, prev } : d)));
+      await runRevisionJob(async (requestContext) => {
+        const avoid = days.flatMap((d) => d.stops.map((s) => s.name));
+        const fresh = await generateSingleDay(
+          { form, date: days[i].date, dayNum: i + 1, totalDays: days.length, avoid },
+          requestContext,
+        );
+        const prev = { ...days[i] }; delete prev.prev; delete prev.fromRefresh;
+        return days.map((d, j) => (j === i ? { ...fresh, fromRefresh: true, prev } : d));
+      });
     } catch (e) {
       setError(`Refresh failed (${e.message || "unknown"}) — try again.`);
     }
@@ -1402,6 +1654,7 @@ export default function OffScript() {
 
   // 🧭 day compare: flip between the fresh re-roll and the version it replaced; keep = commit
   function compareSwap(i) {
+    if (planningMutationIsLocked(generationInFlightRef, revisionInFlightRef)) return;
     setDays((ds) => ds.map((d, j) => {
       if (j !== i || !d.prev) return d;
       const cur = { ...d }; delete cur.prev;
@@ -1409,6 +1662,7 @@ export default function OffScript() {
     }));
   }
   function keepVersion(i) {
+    if (planningMutationIsLocked(generationInFlightRef, revisionInFlightRef)) return;
     setDays((ds) => ds.map((d, j) => {
       if (j !== i || !d.prev) return d;
       const kept = { ...d }; delete kept.prev;
@@ -1418,6 +1672,7 @@ export default function OffScript() {
 
   // promote an alternative into the plan; the original drops into its place (fully reversible, zero API cost)
   function swapAlt(dayIdx, stopIdx, altIdx) {
+    if (planningMutationIsLocked(generationInFlightRef, revisionInFlightRef)) return;
     const _cur = days[dayIdx]?.stops?.[stopIdx];
     const _alt = _cur?.alt?.[altIdx];
     if (_cur && _alt?.n) recordTaste(_cur.name, _alt.n); // fire-and-forget taste signal
@@ -1447,12 +1702,19 @@ export default function OffScript() {
   async function researchStop(i, j) {
     setResearchingStop(`${i}-${j}`); setError("");
     try {
-      const cur = days[i].stops[j];
-      const { stop } = await withDoctor(() => enrichStop({ form, day: days[i], stop: cur, dayNum: i + 1 }));
-      setDays((ds) => ds.map((d, x) => x !== i ? d : {
-        ...d,
-        stops: d.stops.map((s, y) => (y === j ? { ...stop, time: s.time, type: s.type, go: s.go, prevSelf: { ...s, prevSelf: undefined } } : s)),
-      }));
+      await runRevisionJob(async (requestContext) => {
+        const cur = days[i].stops[j];
+        const { stop } = await withDoctor(
+          (context) => enrichStop({ form, day: days[i], stop: cur, dayNum: i + 1 }, context),
+          requestContext,
+        );
+        return days.map((d, x) => x !== i ? d : {
+          ...d,
+          stops: d.stops.map((s, y) => (y === j
+            ? { ...stop, time: s.time, type: s.type, go: s.go, prevSelf: { ...s, prevSelf: undefined } }
+            : s)),
+        });
+      });
     } catch (e) {
       setError(`Stop research failed (${e.message || "unknown"}) — try again.`);
     }
@@ -1460,11 +1722,13 @@ export default function OffScript() {
   }
 
   function undoStop(i, j) {
+    if (planningMutationIsLocked(generationInFlightRef, revisionInFlightRef)) return;
     setDays((ds) => ds.map((d, x) => x !== i ? d : { ...d, stops: d.stops.map((s, y) => (y === j && s.prevSelf ? s.prevSelf : s)) }));
   }
 
   // reorder: move a venue to an earlier/later time slot (times stay anchored; venues move)
   function moveStop(i, j, dir) {
+    if (planningMutationIsLocked(generationInFlightRef, revisionInFlightRef)) return;
     const k = j + dir;
     setDays((ds) => ds.map((d, x) => {
       if (x !== i) return d;
@@ -1483,12 +1747,21 @@ export default function OffScript() {
   async function fixDay(i) {
     setFixing(i); setError("");
     try {
-      const fixed = await withDoctor(() => fixDayCall({ form, day: days[i] }));
-      setDays((ds) => ds.map((d, x) => x !== i ? d : {
-        ...d,
-        edited: false,
-        stops: d.stops.map((s, y) => ({ ...s, time: fixed[y]?.time || s.time, go: fixed[y]?.go || s.go })),
-      }));
+      await runRevisionJob(async (requestContext) => {
+        const fixed = await withDoctor(
+          (context) => fixDayCall({ form, day: days[i] }, context),
+          requestContext,
+        );
+        return days.map((d, x) => x !== i ? d : {
+          ...d,
+          edited: false,
+          stops: d.stops.map((s, y) => ({
+            ...s,
+            time: fixed[y]?.time || s.time,
+            go: fixed[y]?.go || s.go,
+          })),
+        });
+      });
     } catch (e) {
       setError(`Couldn't fix the day (${e.message || "unknown"}) — try again.`);
     }
@@ -1504,24 +1777,32 @@ export default function OffScript() {
     if (!n || tweaking || refreshing !== -1) return;
     setTweaking(true); setError("");
     try {
-      const patch = await withDoctor(() => tweakCall({ form, days, note: n }));
-      const idxs = patch.map((p) => p.i - 1);
-      let next = days.map((d, x) => {
-        const ch = patch.find((p) => p.i - 1 === x);
-        if (!ch) return d;
-        return { ...d, theme: ch.theme || d.theme, edited: false, enriched: false, stops: (ch.stops || []).map((st) => ({ time: st.t, name: st.n, type: st.k, area: st.a })) };
-      });
-      setDays(next); setTweakNote("");
-      for (const x of idxs) {
-        try {
-          const { stops, live: lv } = await enrichDay({ form, day: next[x], dayNum: x + 1, totalDays: next.length });
-          next = next.map((d, y) => (y === x ? { ...d, stops, live: lv, enriched: true } : d));
-        } catch (e) {
-          console.error(`Tweak enrich day ${x + 1} failed:`, e);
-          next = next.map((d, y) => (y === x ? { ...d, enriched: "failed" } : d));
+      await runRevisionJob(async (requestContext) => {
+        const patch = await withDoctor(
+          (context) => tweakCall({ form, days, note: n }, context),
+          requestContext,
+        );
+        const idxs = patch.map((p) => p.i - 1);
+        let next = days.map((d, x) => {
+          const ch = patch.find((p) => p.i - 1 === x);
+          if (!ch) return d;
+          return { ...d, theme: ch.theme || d.theme, edited: false, enriched: false, stops: (ch.stops || []).map((st) => ({ time: st.t, name: st.n, type: st.k, area: st.a })) };
+        });
+        for (const x of idxs) {
+          try {
+            const { stops, live: lv } = await enrichDay(
+              { form, day: next[x], dayNum: x + 1, totalDays: next.length },
+              requestContext,
+            );
+            next = next.map((d, y) => (y === x ? { ...d, stops, live: lv, enriched: true } : d));
+          } catch (e) {
+            console.error(`Tweak enrich day ${x + 1} failed:`, e);
+            next = next.map((d, y) => (y === x ? { ...d, enriched: "failed" } : d));
+          }
         }
-        setDays(next);
-      }
+        return next;
+      });
+      setTweakNote("");
     } catch (e) {
       setError(`Couldn't apply that tweak (${e.message || "unknown"}) — try rephrasing.`);
     }
@@ -1567,6 +1848,7 @@ export default function OffScript() {
       setForm((f) => ({ ...f, ...data.form }));
       setTripMeta(data.tripMeta || null);
       setDays(data.days);
+      clearTripAssociation(); setPartialPreview(false);
       setError(""); setPhase("done"); setShareState("idle"); setShareCode("");
       setActiveCode(""); setVotes({}); setMyVotes({});
     } catch {
@@ -1729,20 +2011,25 @@ export default function OffScript() {
 
             {error && <p className="text-sm" style={{ color: T.coral }}>{error}</p>}
 
-            <button disabled={!canGo} onClick={build}
+            <TurnstileWidget
+              key={generationWidgetKey}
+              siteKey={turnstileSiteKey}
+              onToken={setGenerationTurnstileToken}
+            />
+            <button disabled={!canGo || generationInFlight} onClick={build}
               className="w-full py-4 rounded-xl text-lg"
               style={{
-                background: canGo ? "linear-gradient(120deg,#FF6B4A,#8B6CFF)" : T.panelSoft,
-                color: canGo ? "#fff" : T.inkDim,
+                background: canGo && !generationInFlight ? "linear-gradient(120deg,#FF6B4A,#8B6CFF)" : T.panelSoft,
+                color: canGo && !generationInFlight ? "#fff" : T.inkDim,
                 fontFamily: "'Unbounded',sans-serif", fontWeight: 500,
-                cursor: canGo ? "pointer" : "not-allowed",
-                boxShadow: canGo ? "0 10px 30px rgba(139,108,255,0.35)" : "none",
+                cursor: canGo && !generationInFlight ? "pointer" : "not-allowed",
+                boxShadow: canGo && !generationInFlight ? "0 10px 30px rgba(139,108,255,0.35)" : "none",
                 transition: "transform .18s cubic-bezier(.22,1,.36,1), box-shadow .18s",
               }}
-              onMouseEnter={(e) => { if (canGo) e.currentTarget.style.transform = "translateY(-2px)"; }}
+              onMouseEnter={(e) => { if (canGo && !generationInFlight) e.currentTarget.style.transform = "translateY(-2px)"; }}
               onMouseLeave={(e) => { e.currentTarget.style.transform = "none"; }}
-              onMouseDown={(e) => { if (canGo) e.currentTarget.style.transform = "scale(0.98)"; }}
-              onMouseUp={(e) => { if (canGo) e.currentTarget.style.transform = "translateY(-2px)"; }}>
+              onMouseDown={(e) => { if (canGo && !generationInFlight) e.currentTarget.style.transform = "scale(0.98)"; }}
+              onMouseUp={(e) => { if (canGo && !generationInFlight) e.currentTarget.style.transform = "translateY(-2px)"; }}>
               Build my itinerary <span aria-hidden="true">→</span>
             </button>
             <p className="text-xs text-center" style={{ color: T.inkDim }}>Live research runs on today's data — trips up to 10 days (longer ones are planned in parts).</p>
@@ -1822,8 +2109,8 @@ export default function OffScript() {
                     {shareState === "working" ? "Preparing…" : "📤 Share"}
                   </button>
                 )}
-                <button onClick={() => setPhase("form")} className="text-sm px-4 py-2 rounded-lg"
-                  style={{ background: T.panelSoft, color: T.ink, border: `1px solid ${T.line}`, fontFamily: "'Space Grotesk',sans-serif" }}>
+                <button onClick={returnToTripForm} disabled={manualMutationLocked} aria-disabled={manualMutationLocked} className="text-sm px-4 py-2 rounded-lg"
+                  style={{ background: T.panelSoft, color: manualMutationLocked ? T.inkDim : T.ink, border: `1px solid ${T.line}`, fontFamily: "'Space Grotesk',sans-serif", cursor: manualMutationLocked ? "not-allowed" : "pointer" }}>
                   ← Edit trip
                 </button>
               </div>
@@ -1855,6 +2142,17 @@ export default function OffScript() {
 
             {error && <p className="text-sm mb-4" style={{ color: T.coral, fontFamily: "'Space Grotesk',sans-serif" }}>{error}</p>}
 
+            {partialPreview && (
+              <div className="no-print rounded-xl px-4 py-3 mb-4 flex items-center justify-between gap-3 flex-wrap"
+                style={{ background: `${T.amber}12`, border: `1px solid ${T.amber}44`, fontFamily: "'Space Grotesk',sans-serif" }}>
+                <span className="text-xs" style={{ color: T.amber }}>This is a partial preview and is not attached to your account.</span>
+                <button onClick={resetToPlanner} className="text-xs font-bold px-3 py-1.5 rounded-lg"
+                  style={{ background: "linear-gradient(120deg,#FF6B4A,#8B6CFF)", color: "#fff", border: "none", cursor: "pointer" }}>
+                  Return to planner and retry
+                </button>
+              </div>
+            )}
+
             {live && <div aria-hidden="true" style={{ height: 64 }} />}
             {live && (
               <div className="no-print" style={{ position: "fixed", left: 0, right: 0, bottom: 0, zIndex: 50, padding: "10px 14px", background: "rgba(18,14,30,0.94)", backdropFilter: "blur(14px)", WebkitBackdropFilter: "blur(14px)", borderTop: `1px solid rgba(139,108,255,0.3)`, fontFamily: "'Space Grotesk',sans-serif" }}>
@@ -1881,16 +2179,30 @@ export default function OffScript() {
                 </div>
               </div>
             )}
-            <div className="no-print rounded-xl px-4 py-3 mb-6 flex items-center gap-2 flex-wrap"
-              style={{ background: "rgba(28,22,48,0.5)", border: `1px solid ${T.line}`, fontFamily: "'Space Grotesk',sans-serif" }}>
-              <span className="text-xs shrink-0" style={{ color: T.inkDim }}>💬 Tweak this trip:</span>
-              <input value={tweakNote} onChange={(e) => setTweakNote(e.target.value)}
+            {hasRevisionAccess && (
+             <div className="no-print rounded-xl px-4 py-3 mb-6 flex items-center gap-2 flex-wrap"
+               style={{ background: "rgba(28,22,48,0.5)", border: `1px solid ${T.line}`, fontFamily: "'Space Grotesk',sans-serif" }}>
+               <span className="text-xs shrink-0" style={{ color: T.inkDim }}>💬 Tweak this trip:</span>
+                 <div className="w-full flex items-center justify-between gap-3 flex-wrap">
+                   <span className="text-xs" style={{ color: T.amber }}>
+                     {revisionsRemaining} revision{revisionsRemaining === 1 ? "" : "s"} remaining
+                     {revisionDeadline ? ` · available until ${new Date(revisionDeadline).toLocaleDateString()}` : ""}
+                   </span>
+                   {hasRevisionAccess && (
+                     <TurnstileWidget
+                       key={revisionWidgetKey}
+                       siteKey={turnstileSiteKey}
+                       onToken={setRevisionTurnstileToken}
+                     />
+                   )}
+                 </div>
+               <input value={tweakNote} onChange={(e) => setTweakNote(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && applyTweak(tweakNote)}
                 placeholder='"make day 2 cheaper" · "more rooftops, fewer museums"'
-                aria-label="Describe a change to this trip" disabled={tweaking}
+                aria-label="Describe a change to this trip" disabled={!canRequestRevision || tweaking}
                 className="flex-1 rounded-lg px-3 py-1.5 text-sm outline-none"
                 style={{ minWidth: 180, background: T.night, color: T.ink, border: `1px solid ${T.line}` }} />
-              <button onClick={() => applyTweak(tweakNote)} disabled={tweaking || !tweakNote.trim()}
+              <button onClick={() => applyTweak(tweakNote)} disabled={!canRequestRevision || tweaking || !tweakNote.trim()}
                 className="text-xs font-bold px-3 py-1.5 rounded-lg"
                 style={{ background: tweaking || !tweakNote.trim() ? T.panelSoft : "linear-gradient(120deg,#FF6B4A,#8B6CFF)", color: tweaking || !tweakNote.trim() ? T.inkDim : "#fff", border: "none", cursor: tweaking ? "wait" : "pointer" }}>
                 {tweaking ? "Re-planning…" : "Apply"}
@@ -1903,7 +2215,7 @@ export default function OffScript() {
                     ? ["🧒 Kid-friendlier", "Make every day easier with kids — daytime activities kids love, relaxed kid-welcoming dinner spots, nothing late."]
                     : ["🌙 More nightlife", "Turn the evenings up — better bars, later nights, the most buzzing spots right now."],
                 ].map(([label, preset]) => (
-                  <button key={label} onClick={() => applyTweak(preset)} disabled={tweaking}
+                  <button key={label} onClick={() => applyTweak(preset)} disabled={!canRequestRevision || tweaking}
                     className="text-xs px-2.5 py-1 rounded-full"
                     style={{ background: T.panelSoft, color: tweaking ? T.inkDim : T.violet, border: `1px solid ${T.line}`, cursor: tweaking ? "wait" : "pointer", fontWeight: 700 }}>
                     {label}
@@ -1911,6 +2223,7 @@ export default function OffScript() {
                 ))}
               </div>
             </div>
+            )}
 
             <TripAlertBanner
               alert={tripAlert}
@@ -1932,12 +2245,12 @@ export default function OffScript() {
                   .find((element) => element.getAttribute("data-stop-name") === name);
                 node?.scrollIntoView({ behavior: "smooth", block: "center" });
               }}
-              onRefreshDay={(name) => {
+              onRefreshDay={canRequestRevision ? (name) => {
                 const dayIndex = days.findIndex((day) =>
                   day.stops?.some((stop) => stop.name === name),
                 );
                 if (dayIndex >= 0) refreshDay(dayIndex);
-              }}
+              } : undefined}
             />
 
             <TravelEssentials form={form} meta={tripMeta} days={days} />
@@ -1969,18 +2282,22 @@ export default function OffScript() {
                     {day.enriched === true && <DayBalance stops={day.stops} />}
                     {day.live === false && (
                       <div className="text-xs mt-1" style={{ color: T.amber, fontFamily: "'Space Grotesk',sans-serif" }}>
-                        ⚠ Live search was unavailable — built from general knowledge. Hit ↻ to retry with live data.
+                        {hasRevisionAccess
+                          ? "⚠ Live search was unavailable — built from general knowledge. Hit ↻ to retry with live data."
+                          : "⚠ Live search was unavailable — this preview was built from general knowledge."}
                       </div>
                     )}
                     {day.enriched === "failed" && (
                       <div className="text-xs mt-1" style={{ color: T.coral, fontFamily: "'Space Grotesk',sans-serif" }}>
-                        ⚠ Detail research failed for this day — hit ↻ to rebuild it.
+                        {hasRevisionAccess
+                          ? "⚠ Detail research failed for this day — hit ↻ to rebuild it."
+                          : "⚠ Detail research is unavailable for this day in this preview."}
                       </div>
                     )}
                   </div>
                   <div className="flex gap-2 no-print">
-                  {day.edited && day.enriched === true && (
-                    <button onClick={() => fixDay(i)} disabled={fixing !== -1}
+                  {hasRevisionAccess && day.edited && day.enriched === true && (
+                    <button onClick={() => fixDay(i)} disabled={!canRequestRevision || fixing !== -1}
                       className="text-xs px-3 py-2 rounded-lg"
                       style={{ background: "linear-gradient(120deg,#FF6B4A,#8B6CFF)", color: "#fff", border: "none", fontFamily: "'Space Grotesk',sans-serif", fontWeight: 700, cursor: fixing === i ? "wait" : "pointer" }}>
                       {fixing === i ? "Re-timing…" : "✨ Fix times & transit"}
@@ -1992,30 +2309,32 @@ export default function OffScript() {
                       style={{ background: T.panelSoft, color: T.amber, border: `1px solid ${T.line}`, fontFamily: "'Space Grotesk',sans-serif", fontWeight: 700 }}>
                       🖼️
                     </button>
-                    <button onClick={() => refreshDay(i)} disabled={refreshing !== -1}
-                      className="text-xs px-3 py-2 rounded-lg"
-                      style={{ background: T.panelSoft, color: refreshing === i ? T.inkDim : T.violet, border: `1px solid ${T.line}`, fontFamily: "'Space Grotesk',sans-serif", fontWeight: 700 }}>
-                      {refreshing === i ? "Re-checking today's buzz…" : "↻ Refresh with today's picks"}
-                    </button>
+                    {hasRevisionAccess && (
+                      <button onClick={() => refreshDay(i)} disabled={!canRequestRevision || refreshing !== -1}
+                        className="text-xs px-3 py-2 rounded-lg"
+                        style={{ background: T.panelSoft, color: refreshing === i ? T.inkDim : T.violet, border: `1px solid ${T.line}`, fontFamily: "'Space Grotesk',sans-serif", fontWeight: 700 }}>
+                        {refreshing === i ? "Re-checking today's buzz…" : "↻ Refresh with today's picks"}
+                      </button>
+                    )}
                   </div>
                   </div>
                 </div>
-                {day.enriched === true && day.wx && RAIN_RE.test(day.wx.s || "") && (
+                {hasRevisionAccess && day.enriched === true && day.wx && RAIN_RE.test(day.wx.s || "") && (
                   <div className="no-print flex items-center justify-between gap-2 flex-wrap rounded-xl px-4 py-2.5 mb-4"
                     style={{ background: `${T.amber}12`, border: `1px solid ${T.amber}44`, fontFamily: "'Space Grotesk',sans-serif" }}>
                     <span className="text-xs" style={{ color: T.amber }}>🌧 Rain likely this day — want a plan that stays dry?</span>
-                    <button onClick={() => rainproofDay(i)} disabled={tweaking}
+                    <button onClick={() => rainproofDay(i)} disabled={!canRequestRevision || tweaking}
                       className="text-xs font-bold px-3 py-1.5 rounded-lg"
                       style={{ background: tweaking ? T.panelSoft : "linear-gradient(120deg,#FF6B4A,#8B6CFF)", color: tweaking ? T.inkDim : "#fff", border: "none", cursor: tweaking ? "wait" : "pointer" }}>
                       {tweaking ? "Re-planning…" : "☂️ Make it indoor-friendly"}
                     </button>
                   </div>
                 )}
-                {canVote && day.enriched === true && day.stops.some((st) => (votes[venueKey(st.name)] || 0) >= 2) && day.stops.some((st) => (votes[venueKey(st.name)] || 0) < 2) && (
+                {hasRevisionAccess && canVote && day.enriched === true && day.stops.some((st) => (votes[venueKey(st.name)] || 0) >= 2) && day.stops.some((st) => (votes[venueKey(st.name)] || 0) < 2) && (
                   <div className="no-print flex items-center justify-between gap-2 flex-wrap rounded-xl px-4 py-2.5 mb-4"
                     style={{ background: `${T.violet}12`, border: `1px solid ${T.violet}44`, fontFamily: "'Space Grotesk',sans-serif" }}>
                     <span className="text-xs" style={{ color: "#C9BCFF" }}>📊 The group has favorites this day — rebuild around them?</span>
-                    <button onClick={() => voteRebuildDay(i)} disabled={tweaking}
+                    <button onClick={() => voteRebuildDay(i)} disabled={!canRequestRevision || tweaking}
                       className="text-xs font-bold px-3 py-1.5 rounded-lg"
                       style={{ background: tweaking ? T.panelSoft : "linear-gradient(120deg,#FF6B4A,#8B6CFF)", color: tweaking ? T.inkDim : "#fff", border: "none", cursor: tweaking ? "wait" : "pointer" }}>
                       {tweaking ? "Re-planning…" : "📊 Keep the 👍s, replace the rest"}
@@ -2035,12 +2354,12 @@ export default function OffScript() {
                           🧭 Showing the {day.fromRefresh ? "fresh re-roll" : "previous version"} — the other is saved
                         </span>
                         <div className="flex gap-2">
-                          <button onClick={() => compareSwap(i)} className="text-xs font-bold px-3 py-1.5 rounded-lg"
-                            style={{ background: T.panelSoft, color: T.violet, border: `1px solid ${T.line}`, cursor: "pointer" }}>
+                          <button onClick={() => compareSwap(i)} disabled={manualMutationLocked} aria-disabled={manualMutationLocked} className="text-xs font-bold px-3 py-1.5 rounded-lg"
+                            style={{ background: T.panelSoft, color: manualMutationLocked ? T.inkDim : T.violet, border: `1px solid ${T.line}`, cursor: manualMutationLocked ? "not-allowed" : "pointer" }}>
                             ↔ View other version
                           </button>
-                          <button onClick={() => keepVersion(i)} className="text-xs font-bold px-3 py-1.5 rounded-lg"
-                            style={{ background: "linear-gradient(120deg,#FF6B4A,#8B6CFF)", color: "#fff", border: "none", cursor: "pointer" }}>
+                          <button onClick={() => keepVersion(i)} disabled={manualMutationLocked} aria-disabled={manualMutationLocked} className="text-xs font-bold px-3 py-1.5 rounded-lg"
+                            style={{ background: manualMutationLocked ? T.panelSoft : "linear-gradient(120deg,#FF6B4A,#8B6CFF)", color: manualMutationLocked ? T.inkDim : "#fff", border: "none", cursor: manualMutationLocked ? "not-allowed" : "pointer" }}>
                             ✓ Keep this one
                           </button>
                         </div>
@@ -2061,8 +2380,9 @@ export default function OffScript() {
                         onSwap={day.enriched === true ? (k) => swapAlt(i, j, k) : null}
                         onMoveUp={day.enriched === true && j > 0 ? () => moveStop(i, j, -1) : null}
                         onMoveDown={day.enriched === true && j < day.stops.length - 1 ? () => moveStop(i, j, 1) : null}
-                        onResearch={day.enriched === true && s.buzz === "Your pick" && researchingStop === null ? () => researchStop(i, j) : (researchingStop === `${i}-${j}` ? () => {} : null)}
+                        onResearch={canRequestRevision && day.enriched === true && s.buzz === "Your pick" && researchingStop === null ? () => researchStop(i, j) : (researchingStop === `${i}-${j}` ? () => {} : null)}
                         researching={researchingStop === `${i}-${j}`}
+                        manualMutationLocked={manualMutationLocked}
                         isNow={live && liveDayIdx === i && liveStopIdx === j}
                         anchorId={`stop-${i}-${j}`} />
                     ))}
@@ -2090,7 +2410,7 @@ export default function OffScript() {
               </div>
             )}
 
-            {phase === "done" && (
+            {phase === "done" && hasRevisionAccess && (
               <p className="no-print text-xs text-center mt-2" style={{ color: T.inkDim, fontFamily: "'Space Grotesk',sans-serif" }}>
                 Come back any day and hit ↻ on a day — every refresh re-searches the web for that date. Transit costs & far-out weather are estimates; double-check hours & reservations before you go.
               </p>
