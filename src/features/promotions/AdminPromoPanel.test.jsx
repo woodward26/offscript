@@ -1,0 +1,101 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AdminPromoPanel } from "./AdminPromoPanel.jsx";
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+const session = { access_token: "admin-token", user: { id: "admin-1" } };
+const account = { user: { id: "admin-1", isAdmin: true } };
+const state = {
+  weekKey: "2026-07-20", code: "OS-ABCD-2345", revision: 2, active: true,
+  usedCount: 7, limit: 25, codeExpiresAt: "2026-07-27T04:00:00.000Z",
+};
+
+function response(value) {
+  return new Response(JSON.stringify(value), { status: 200, headers: { "content-type": "application/json" } });
+}
+
+describe("AdminPromoPanel", () => {
+  it("renders nothing for non-admin accounts", () => {
+    const fetchImpl = vi.fn();
+    const { container } = render(<AdminPromoPanel session={session} account={{ user: { isAdmin: false } }} fetchImpl={fetchImpl} />);
+    expect(container).toBeEmptyDOMElement();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("loads the protected current code and reports capacity", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(response(state));
+    render(<AdminPromoPanel session={session} account={account} fetchImpl={fetchImpl} />);
+    expect(await screen.findByText("OS-ABCD-2345")).toBeInTheDocument();
+    expect(screen.getByText("7 / 25 accounts")).toBeInTheDocument();
+    expect(fetchImpl).toHaveBeenCalledWith("/api/admin/promotions/current", expect.objectContaining({
+      headers: expect.any(Headers),
+    }));
+  });
+
+  it("copies the current code and toggles availability", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(response(state))
+      .mockResolvedValueOnce(response({ ...state, active: false }));
+    render(<AdminPromoPanel session={session} account={account} fetchImpl={fetchImpl} />);
+    await screen.findByText("OS-ABCD-2345");
+    fireEvent.click(screen.getByRole("button", { name: "Copy current code" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("OS-ABCD-2345"));
+    fireEvent.click(screen.getByRole("button", { name: "Disable this week's code" }));
+    await waitFor(() => expect(fetchImpl).toHaveBeenLastCalledWith(
+      "/api/admin/promotions/disable",
+      expect.objectContaining({ body: JSON.stringify({ active: false }) }),
+    ));
+    expect(await screen.findByText("Code paused")).toBeInTheDocument();
+  });
+
+  it("requires confirmation before emergency rotation", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(false);
+    const fetchImpl = vi.fn().mockResolvedValue(response(state));
+    render(<AdminPromoPanel session={session} account={account} fetchImpl={fetchImpl} />);
+    await screen.findByText("OS-ABCD-2345");
+    fireEvent.click(screen.getByRole("button", { name: "Emergency rotate code" }));
+    expect(window.confirm).toHaveBeenCalled();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores an old account mutation and lets the new admin continue", async () => {
+    let resolveOldMutation;
+    const oldMutation = new Promise((resolve) => { resolveOldMutation = resolve; });
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(response(state))
+      .mockReturnValueOnce(oldMutation)
+      .mockResolvedValueOnce(response(state))
+      .mockResolvedValueOnce(response({ ...state, active: false }));
+    const { rerender } = render(<AdminPromoPanel session={session} account={account} fetchImpl={fetchImpl} />);
+    await screen.findByText("OS-ABCD-2345");
+    fireEvent.click(screen.getByRole("button", { name: "Disable this week's code" }));
+
+    const nextSession = { access_token: "next-admin-token", user: { id: "admin-2" } };
+    const nextAccount = { user: { id: "admin-2", isAdmin: true } };
+    rerender(<AdminPromoPanel session={nextSession} account={nextAccount} fetchImpl={fetchImpl} />);
+    await waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(3));
+    resolveOldMutation(response({ ...state, code: "OS-OLDX-2345", active: false }));
+    await Promise.resolve();
+    expect(screen.queryByText("OS-OLDX-2345")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Disable this week's code" }));
+    await waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(4));
+  });
+
+  it("uses accessible live states, focus rings, and 44px controls", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(response(state));
+    render(<AdminPromoPanel session={session} account={account} fetchImpl={fetchImpl} />);
+    await screen.findByText("OS-ABCD-2345");
+    expect(screen.getByRole("status")).toBeInTheDocument();
+    const styles = document.querySelector("style").textContent;
+    expect(styles).toContain("min-height:44px");
+    expect(styles).toContain(":focus-visible");
+    expect(styles).toContain("@media(max-width:520px)");
+  });
+});

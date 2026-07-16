@@ -23,6 +23,8 @@ import {
   revisionIsEligible,
 } from "./features/billing/planningLifecycle.js";
 import { PricingPanel } from "./features/billing/PricingPanel.jsx";
+import { PromoRedeemer } from "./features/promotions/PromoRedeemer.jsx";
+import { AdminPromoPanel } from "./features/promotions/AdminPromoPanel.jsx";
 import {
   clearCheckoutAttempt,
   loadCheckoutAttempt,
@@ -2049,6 +2051,17 @@ export default function OffScript() {
             />
           </div>
         </div>
+
+        {session && account && (
+          <div className="rise" style={{ animationDelay: "45ms" }}>
+            <AdminPromoPanel session={session} account={account} />
+            <PromoRedeemer
+              session={session}
+              siteKey={turnstileSiteKey}
+              onRedeemed={(_result, initiatingSession) => refreshAccount(initiatingSession)}
+            />
+          </div>
+        )}
 
         {session && account && (pricingOpen || account?.balance?.total === 0) && (
           <div ref={pricingRef} className="rise no-print" style={{ scrollMarginTop: 16 }}>

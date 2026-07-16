@@ -100,6 +100,15 @@ describe("deployable v30 package", () => {
     expect(appSource).not.toContain("checkoutUrl.protocol");
   });
 
+  it("mounts authenticated promotion redemption and admin controls", () => {
+    expect(appSource).toContain('import { PromoRedeemer }');
+    expect(appSource).toContain('import { AdminPromoPanel }');
+    expect(appSource).toContain("<PromoRedeemer");
+    expect(appSource).toContain("siteKey={turnstileSiteKey}");
+    expect(appSource).toContain("onRedeemed={(_result, initiatingSession) => refreshAccount(initiatingSession)}");
+    expect(appSource).toContain("<AdminPromoPanel session={session} account={account}");
+  });
+
   it("checks the initiating identity before completion and publication", () => {
     expect(appSource.match(/planningSessionIsCurrent\(initiatingIdentity, currentSessionRef\.current\)/g)?.length).toBeGreaterThanOrEqual(4);
     expect(appSource).toContain("releasePlanningJob(fetch, initiatingSession");
