@@ -21,6 +21,7 @@ const safeErrors = new Map([
   ["HUMAN_CHECK_UNAVAILABLE", { status: 503, message: "Human verification is temporarily unavailable." }],
 ]);
 const databaseErrors = [
+  ["promotion_invalid", "PROMO_INVALID", "That code is not valid for this week.", 400],
   ["promotion_disabled", "PROMO_DISABLED", "This week's code is currently paused."],
   ["promotion_full", "PROMO_FULL", "This week's friends and family spots have all been claimed."],
   ["promotion_already_used", "PROMO_ALREADY_USED", "You already used this week's code."],
@@ -40,7 +41,7 @@ function databaseError(error) {
   const message = String(error?.message || "").toLowerCase();
   const match = databaseErrors.find(([needle]) => message.includes(needle));
   if (!match) return null;
-  return apiError(match[1], match[2], 409);
+  return apiError(match[1], match[2], match[3] || 409);
 }
 
 export async function onRequestPost({ request, env }) {
@@ -69,7 +70,9 @@ export async function onRequestPost({ request, env }) {
       return apiError("PROMO_RATE_LIMITED", "Too many attempts. Try again in an hour.", 429);
     }
 
-    const activeCode = await derivePromoCode(codeSecret, weekKey, Number(week.revision));
+    const expectedRevision = Number(week.revision);
+    if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) throw new Error("PROMO_REVISION_INVALID");
+    const activeCode = await derivePromoCode(codeSecret, weekKey, expectedRevision);
     const submitted = normalizePromoCode(body?.code);
     const fixedSubmitted = isPromoCode(submitted) ? submitted : "OS-AAAA-AAAA";
     const matches = safeCodeEqual(fixedSubmitted, activeCode);
@@ -82,6 +85,7 @@ export async function onRequestPost({ request, env }) {
       p_user: user.id,
       p_week: weekKey,
       p_expires: expiresAt,
+      p_expected_revision: expectedRevision,
     });
     if (redemptionError) return databaseError(redemptionError) || promotionUnavailable();
     if (Number(granted) !== 3) return promotionUnavailable();

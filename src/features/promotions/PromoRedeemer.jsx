@@ -10,6 +10,15 @@ function formatExpiration(value) {
   }).format(date);
 }
 
+function refreshAccountBestEffort(onRedeemed, result, initiatingSession) {
+  if (!onRedeemed) return;
+  try {
+    Promise.resolve(onRedeemed(result, initiatingSession)).catch(() => {});
+  } catch {
+    // Redemption is already confirmed; an account refresh cannot undo it.
+  }
+}
+
 export function PromoRedeemer({
   session,
   siteKey,
@@ -66,7 +75,7 @@ export function PromoRedeemer({
       if (result?.tripsAdded !== 3 || !expiration) throw new Error("Credits could not be verified. Refresh your account.");
       setCode("");
       setStatus(`3 trips added · expires ${expiration}`);
-      await onRedeemed?.(result, initiatingSession);
+      refreshAccountBestEffort(onRedeemed, result, initiatingSession);
     } catch (redeemError) {
       if (operationRef.current !== operationId
         || sessionRef.current?.access_token !== initiatingSession.access_token) return;

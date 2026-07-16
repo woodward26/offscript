@@ -85,6 +85,7 @@ describe("POST /api/promotions/redeem", () => {
       p_user: "user-1",
       p_week: "2026-07-20",
       p_expires: "2026-10-20T15:00:00.000Z",
+      p_expected_revision: 0,
     });
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store");
@@ -92,6 +93,39 @@ describe("POST /api/promotions/redeem", () => {
       tripsAdded: 3,
       expiresAt: "2026-10-20T15:00:00.000Z",
     });
+  });
+
+  it("cannot grant a code validated before an emergency rotation commits", async () => {
+    const { derivePromoCode } = await import("../../_shared/promotions.js");
+    const validatedRevision = 4;
+    const activeCode = await derivePromoCode(env.PROMO_CODE_SECRET, "2026-07-20", validatedRevision);
+    let committedRevision = validatedRevision;
+    const admin = adminWithRpc(async (name, args) => {
+      if (name === "ensure_promotion_week") {
+        return { data: [{ revision: validatedRevision, active: true }], error: null };
+      }
+      if (name === "claim_promotion_attempt") {
+        committedRevision += 1;
+        return { data: true, error: null };
+      }
+      if (name === "redeem_promotion") {
+        expect(args.p_expected_revision).toBe(validatedRevision);
+        expect(committedRevision).toBe(validatedRevision + 1);
+        return { data: null, error: { message: "promotion_invalid" } };
+      }
+      throw new Error(`Unexpected RPC ${name}`);
+    });
+    mocks.createAdminClient.mockReturnValue(admin);
+
+    const response = await onRequestPost({ request: request(activeCode), env });
+    const body = await response.text();
+
+    expect(response.status).toBe(400);
+    expect(JSON.parse(body).error).toEqual({
+      code: "PROMO_INVALID",
+      message: "That code is not valid for this week.",
+    });
+    expect(body).not.toContain(activeCode);
   });
 
   it("stops after five account/IP attempts without checking the code", async () => {

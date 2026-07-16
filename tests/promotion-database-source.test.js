@@ -22,6 +22,14 @@ describe("promotion administration migration", () => {
     expect(sql).toContain("promotion_already_used");
   });
 
+  it("rejects a validated code when rotation wins before the locked grant", () => {
+    expect(sql).toContain("p_expected_revision integer");
+    expect(sql).toMatch(
+      /select \* into v_week from public\.promotion_weeks where week_start=p_week for update;[\s\S]+v_week\.revision<>p_expected_revision[\s\S]+raise exception 'promotion_invalid'[\s\S]+grant_units/,
+    );
+    expect(sql).toContain("redeem_promotion(uuid,date,timestamptz,integer)");
+  });
+
   it("audits admin mutations inside their database functions", () => {
     expect(sql).toContain("create table public.admin_audit");
     expect(sql).toContain("rotate_promotion_week");

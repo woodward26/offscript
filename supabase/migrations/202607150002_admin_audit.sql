@@ -49,12 +49,20 @@ begin
 end;
 $$;
 
-create or replace function public.redeem_promotion(p_user uuid,p_week date,p_expires timestamptz)
+drop function public.redeem_promotion(uuid,date,timestamptz);
+
+create or replace function public.redeem_promotion(
+  p_user uuid,p_week date,p_expires timestamptz,p_expected_revision integer
+)
 returns integer language plpgsql security definer set search_path = public as $$
 declare v_week public.promotion_weeks%rowtype; v_granted integer;
 begin
   select * into v_week from public.promotion_weeks where week_start=p_week for update;
-  if not found or not v_week.active then raise exception 'promotion_disabled'; end if;
+  if not found then raise exception 'promotion_disabled'; end if;
+  if p_expected_revision is null or p_expected_revision<0 or v_week.revision<>p_expected_revision then
+    raise exception 'promotion_invalid';
+  end if;
+  if not v_week.active then raise exception 'promotion_disabled'; end if;
   if v_week.redemption_count>=v_week.redemption_limit then raise exception 'promotion_full'; end if;
   if p_expires<=now() then raise exception 'promotion_expired'; end if;
   insert into public.promotion_redemptions(week_start,user_id,expires_at) values(p_week,p_user,p_expires);
@@ -104,9 +112,11 @@ revoke all on public.promotion_attempts from public, anon, authenticated;
 revoke all on public.admin_audit from public, anon, authenticated;
 revoke all on function public.ensure_promotion_week(date) from public, anon, authenticated;
 revoke all on function public.claim_promotion_attempt(uuid,text,date,timestamptz) from public, anon, authenticated;
+revoke all on function public.redeem_promotion(uuid,date,timestamptz,integer) from public, anon, authenticated;
 revoke all on function public.rotate_promotion_week(uuid,date) from public, anon, authenticated;
 revoke all on function public.set_promotion_active(uuid,date,boolean) from public, anon, authenticated;
 grant execute on function public.ensure_promotion_week(date) to service_role;
 grant execute on function public.claim_promotion_attempt(uuid,text,date,timestamptz) to service_role;
+grant execute on function public.redeem_promotion(uuid,date,timestamptz,integer) to service_role;
 grant execute on function public.rotate_promotion_week(uuid,date) to service_role;
 grant execute on function public.set_promotion_active(uuid,date,boolean) to service_role;

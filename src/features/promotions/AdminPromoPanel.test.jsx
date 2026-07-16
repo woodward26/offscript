@@ -1,9 +1,10 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AdminPromoPanel } from "./AdminPromoPanel.jsx";
+import { AdminPromoPanel, formatTimeRemaining } from "./AdminPromoPanel.jsx";
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -19,6 +20,33 @@ function response(value) {
 }
 
 describe("AdminPromoPanel", () => {
+  it.each([
+    ["2026-07-27T03:59:01.000Z", "2026-07-27T04:00:00.000Z", "less than a minute"],
+    ["2026-07-27T03:58:59.000Z", "2026-07-27T04:00:00.000Z", "2 minutes"],
+    ["2026-07-27T02:59:00.000Z", "2026-07-27T04:00:00.000Z", "1 hour, 1 minute"],
+    ["2026-07-25T01:00:00.000Z", "2026-07-27T04:00:00.000Z", "2 days, 3 hours"],
+    ["2026-07-27T04:00:00.000Z", "2026-07-27T04:00:00.000Z", "now"],
+  ])("formats a stable human reset boundary from %s", (current, expires, expected) => {
+    expect(formatTimeRemaining(expires, new Date(current).getTime())).toBe(expected);
+  });
+
+  it("updates the reset countdown on the next minute boundary", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-07-27T02:58:30.000Z"));
+    const fetchImpl = vi.fn().mockResolvedValue(response(state));
+    render(<AdminPromoPanel session={session} account={account} fetchImpl={fetchImpl} />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByText("OS-ABCD-2345")).toBeInTheDocument();
+    expect(screen.getByText("Resets in 1 hour, 2 minutes")).toBeInTheDocument();
+
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    expect(screen.getByText("Resets in 1 hour, 1 minute")).toBeInTheDocument();
+  });
+
   it("renders nothing for non-admin accounts", () => {
     const fetchImpl = vi.fn();
     const { container } = render(<AdminPromoPanel session={session} account={{ user: { isAdmin: false } }} fetchImpl={fetchImpl} />);

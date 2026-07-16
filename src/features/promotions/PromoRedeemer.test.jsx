@@ -77,6 +77,24 @@ describe("PromoRedeemer", () => {
     expect(onRedeemed).not.toHaveBeenCalled();
   });
 
+  it("keeps confirmed redemption successful when the account refresh rejects", async () => {
+    const fetchImpl = vi.fn().mockImplementation(() => ok({
+      tripsAdded: 3, expiresAt: "2026-10-20T15:00:00.000Z",
+    }));
+    const onRedeemed = vi.fn().mockRejectedValue(new Error("account refresh failed"));
+    render(<PromoRedeemer session={session} siteKey="site-key" fetchImpl={fetchImpl} onRedeemed={onRedeemed} />);
+
+    fireEvent.change(screen.getByLabelText("Friends and family code"), { target: { value: "OS-ABCD-2345" } });
+    fireEvent.click(screen.getByRole("button", { name: "Complete human check" }));
+    fireEvent.click(screen.getByRole("button", { name: "Redeem 3 trips" }));
+
+    expect(await screen.findByRole("status")).toHaveTextContent("3 trips added");
+    await waitFor(() => expect(onRedeemed).toHaveBeenCalledTimes(1));
+    await Promise.resolve();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("3 trips added");
+  });
+
   it("announces safe errors and has touch-safe focus styling", async () => {
     const fetchImpl = vi.fn().mockResolvedValue(new Response(JSON.stringify({
       error: { code: "PROMO_INVALID", message: "That code is not valid for this week." },

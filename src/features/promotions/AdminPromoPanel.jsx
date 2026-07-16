@@ -9,11 +9,32 @@ function expirationLabel(value) {
   }).format(date);
 }
 
+function quantity(value, unit) {
+  return `${value} ${unit}${value === 1 ? "" : "s"}`;
+}
+
+export function formatTimeRemaining(value, now = Date.now()) {
+  const expiresAt = new Date(value).getTime();
+  if (!Number.isFinite(expiresAt)) return "unavailable";
+  const remaining = expiresAt - now;
+  if (remaining <= 0) return "now";
+  if (remaining < 60_000) return "less than a minute";
+
+  const totalMinutes = Math.ceil(remaining / 60_000);
+  const days = Math.floor(totalMinutes / 1_440);
+  const hours = Math.floor((totalMinutes % 1_440) / 60);
+  const minutes = totalMinutes % 60;
+  if (days) return [quantity(days, "day"), hours ? quantity(hours, "hour") : ""].filter(Boolean).join(", ");
+  if (hours) return [quantity(hours, "hour"), minutes ? quantity(minutes, "minute") : ""].filter(Boolean).join(", ");
+  return quantity(minutes, "minute");
+}
+
 export function AdminPromoPanel({ session, account, fetchImpl = globalThis.fetch }) {
   const [promotion, setPromotion] = useState(null);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
+  const [clock, setClock] = useState(() => Date.now());
   const operationRef = useRef(0);
   const busyRef = useRef(false);
   const sessionRef = useRef(session);
@@ -44,6 +65,21 @@ export function AdminPromoPanel({ session, account, fetchImpl = globalThis.fetch
       });
     return () => { operationRef.current += 1; };
   }, [isAdmin, session?.access_token, session?.user?.id, fetchImpl]);
+
+  useEffect(() => {
+    const expiresAt = new Date(promotion?.codeExpiresAt).getTime();
+    if (!Number.isFinite(expiresAt)) return undefined;
+    let timerId;
+    function updateAtMinuteBoundary() {
+      const current = Date.now();
+      setClock(current);
+      if (current >= expiresAt) return;
+      const untilNextMinute = 60_000 - (current % 60_000);
+      timerId = setTimeout(updateAtMinuteBoundary, untilNextMinute);
+    }
+    updateAtMinuteBoundary();
+    return () => clearTimeout(timerId);
+  }, [promotion?.codeExpiresAt]);
 
   if (!isAdmin || !session?.access_token) return null;
 
@@ -107,7 +143,14 @@ export function AdminPromoPanel({ session, account, fetchImpl = globalThis.fetch
           <div className="offscript-admin-stats">
             <strong>{promotion.usedCount} / {promotion.limit} accounts</strong>
             <span>Week of {promotion.weekKey}</span>
-            <span>Resets {expirationLabel(promotion.codeExpiresAt)}</span>
+            <time
+              dateTime={promotion.codeExpiresAt}
+              title={`Exact reset: ${expirationLabel(promotion.codeExpiresAt)}`}
+              aria-label={`Code resets in ${formatTimeRemaining(promotion.codeExpiresAt, clock)}. Exact reset: ${expirationLabel(promotion.codeExpiresAt)}.`}
+            >
+              Resets in {formatTimeRemaining(promotion.codeExpiresAt, clock)}
+            </time>
+            <span>Exact reset {expirationLabel(promotion.codeExpiresAt)}</span>
           </div>
           <div className="offscript-admin-actions">
             <button
