@@ -1,0 +1,46 @@
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  viewBox="0 0 512 512"
+  role="img"
+  aria-labelledby="icon-title icon-description"
+  data-mask-safe-zone="102 102 308 308"
+>
+  <title id="icon-title">OffScript app icon</title>
+  <desc id="icon-description">
+    White OS initials and a coral location dot on a coral-to-violet field with a dark base.
+  </desc>
+  <defs>
+    <linearGradient id="offscript-gradient" x1="80" y1="72" x2="438" y2="446" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FF6B4A" />
+      <stop offset="0.48" stop-color="#EC5D79" />
+      <stop offset="1" stop-color="#8B6CFF" />
+    </linearGradient>
+    <linearGradient id="offscript-sheen" x1="144" y1="100" x2="360" y2="412" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.18" />
+      <stop offset="0.55" stop-color="#FFFFFF" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+
+  <!-- The opaque square base prevents black or transparent corners when iOS rounds the icon. -->
+  <rect width="512" height="512" fill="#120E1E" />
+  <rect x="64" y="64" width="384" height="384" rx="116" fill="url(#offscript-gradient)" />
+  <path
+    d="M90 202C112 122 174 80 268 80h55c61 0 107 48 107 109v42C371 192 319 174 261 174c-67 0-124 11-171 28Z"
+    fill="url(#offscript-sheen)"
+  />
+
+  <!-- Font-independent monogram: all critical artwork remains inside the maskable safe zone. -->
+  <circle cx="185" cy="258" r="64" fill="none" stroke="#FFFFFF" stroke-width="38" />
+  <path
+    d="M351 210c-13-17-34-25-57-21-24 4-37 20-31 36 5 14 21 18 43 23 31 7 48 24 43 48-5 26-30 40-58 36-23-3-42-14-53-31"
+    fill="none"
+    stroke="#FFFFFF"
+    stroke-width="38"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Pin-dot accent. -->
+  <path d="M374 107a34 34 0 0 0-34 34c0 25 34 58 34 58s34-33 34-58a34 34 0 0 0-34-34Z" fill="#FFFFFF" />
+  <circle cx="374" cy="141" r="16" fill="#FF6B4A" />
+</svg>

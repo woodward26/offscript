@@ -8,13 +8,14 @@
     <script src="https://cdn.tailwindcss.com"></script>
     <style>body{background:#120E1E;margin:0}</style>
     <link rel="manifest" href="/manifest.json" />
-  <meta name="theme-color" content="#120E1E" />
-  <script>
-    if ("serviceWorker" in navigator) {
-      window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
-    }
-  </script>
-</head>
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <meta name="theme-color" content="#120E1E" />
+    <script>
+      if ("serviceWorker" in navigator) {
+        window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
+      }
+    </script>
+  </head>
   <body>
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>
