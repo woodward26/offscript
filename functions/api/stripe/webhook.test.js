@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -15,6 +16,8 @@ vi.mock("../../_shared/stripe.js", async (importOriginal) => ({
 vi.mock("../../_shared/supabase.js", () => ({ createAdminClient: mocks.createAdminClient }));
 
 import { onRequestPost } from "./webhook.js";
+
+const webhookSource = readFileSync(new URL("./webhook.js", import.meta.url), "utf8");
 
 const env = {
   STRIPE_SECRET_KEY: "sk_test_server_only",
@@ -104,6 +107,11 @@ beforeEach(() => {
 });
 
 describe("POST /api/stripe/webhook", () => {
+  it("declares each supported event once in its dispatcher", () => {
+    expect(webhookSource.match(/"checkout\.session\.completed"/g)).toHaveLength(1);
+    expect(webhookSource.match(/"charge\.refunded"/g)).toHaveLength(1);
+  });
+
   it("verifies the exact raw body before processing a paid checkout", async () => {
     const raw = '{\n  "id": "evt_checkout_1"\n}';
     const event = checkoutEvent();

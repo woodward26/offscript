@@ -56,9 +56,30 @@ describe("launch database migration", () => {
     );
   });
 
+  it("deduplicates a refund event before locking or mutating its purchase", () => {
+    expect(sql).toMatch(
+      /function public\.refund_purchase_credits\(p_event text,p_session text\)[\s\S]*?insert into public\.stripe_events\(event_id,event_type,status\) values\(p_event,'charge\.refunded','processing'\) on conflict do nothing;\s+if not found then return 'duplicate'; end if;\s+select \* into v_purchase from public\.purchases where checkout_session_id=p_session for update;/i,
+    );
+  });
+
   it("short-circuits a different refund event for an already-refunded purchase", () => {
     expect(sql).toMatch(
       /if v_purchase\.status='refunded' then\s+update public\.stripe_events set status='processed',processed_at=now\(\) where event_id=p_event;\s+return 'refunded';\s+end if;[\s\S]*?insert into public\.credit_events/i,
+    );
+  });
+
+  it("refunds every available unit before routing a mixed-use package to review", () => {
+    expect(sql).toMatch(
+      /with refunded_credits as \(\s+update public\.credit_units as cu set status='refunded',updated_at=now\(\)\s+where cu\.user_id=v_purchase\.user_id and cu\.source_type='stripe_checkout' and cu\.source_id=p_session and cu\.status='available'\s+returning cu\.id,cu\.user_id\s+\)\s+insert into public\.credit_events\(credit_id,user_id,action,reference_id\)\s+select id,user_id,'refund',p_event from refunded_credits;[\s\S]*?if v_used>0 then\s+update public\.purchases set status='review' where checkout_session_id=p_session;/i,
+    );
+  });
+
+  it("marks an all-available package refunded without changing used credit states", () => {
+    expect(sql).toMatch(
+      /select count\(\*\) into v_used from public\.credit_units as cu where cu\.user_id=v_purchase\.user_id and cu\.source_type='stripe_checkout' and cu\.source_id=p_session and cu\.status in \('reserved','consumed'\);/i,
+    );
+    expect(sql).toMatch(
+      /if v_used>0 then[\s\S]*?return 'review';\s+end if;[\s\S]*?update public\.purchases set status='refunded',refunded_at=now\(\) where checkout_session_id=p_session;/i,
     );
   });
 

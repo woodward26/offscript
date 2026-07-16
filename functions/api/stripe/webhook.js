@@ -123,12 +123,15 @@ async function processRefund(admin, event) {
   return true;
 }
 
-async function processEvent(admin, env, event) {
+const eventHandlers = new Map([
+  ["checkout.session.completed", processCheckout],
+  ["charge.refunded", (admin, _env, event) => processRefund(admin, event)],
+]);
+
+function handlerForEvent(event) {
   requireString(event?.id);
   requireString(event?.type);
-  if (event.type === "checkout.session.completed") return processCheckout(admin, env, event);
-  if (event.type === "charge.refunded") return processRefund(admin, event);
-  return false;
+  return eventHandlers.get(event.type);
 }
 
 export async function onRequestPost({ request, env }) {
@@ -154,12 +157,11 @@ export async function onRequestPost({ request, env }) {
   }
 
   try {
-    requireString(event?.id);
-    requireString(event?.type);
-    if (event.type !== "checkout.session.completed" && event.type !== "charge.refunded") {
+    const handler = handlerForEvent(event);
+    if (!handler) {
       return json({ received: true, handled: false });
     }
-    const handled = await processEvent(createAdminClient(env), env, event);
+    const handled = await handler(createAdminClient(env), env, event);
     return json({ received: true, handled });
   } catch (error) {
     if (error instanceof InvalidEventError) {

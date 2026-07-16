@@ -309,12 +309,6 @@ begin
     update public.stripe_events set status='processed',processed_at=now() where event_id=p_event;
     return 'refunded';
   end if;
-  select count(*) into v_used from public.credit_units as cu where cu.user_id=v_purchase.user_id and cu.source_type='stripe_checkout' and cu.source_id=p_session and cu.status in ('reserved','consumed');
-  if v_used>0 then
-    update public.purchases set status='review' where checkout_session_id=p_session;
-    update public.stripe_events set status='processed',processed_at=now() where event_id=p_event;
-    return 'review';
-  end if;
   with refunded_credits as (
     update public.credit_units as cu set status='refunded',updated_at=now()
     where cu.user_id=v_purchase.user_id and cu.source_type='stripe_checkout' and cu.source_id=p_session and cu.status='available'
@@ -322,6 +316,12 @@ begin
   )
   insert into public.credit_events(credit_id,user_id,action,reference_id)
   select id,user_id,'refund',p_event from refunded_credits;
+  select count(*) into v_used from public.credit_units as cu where cu.user_id=v_purchase.user_id and cu.source_type='stripe_checkout' and cu.source_id=p_session and cu.status in ('reserved','consumed');
+  if v_used>0 then
+    update public.purchases set status='review' where checkout_session_id=p_session;
+    update public.stripe_events set status='processed',processed_at=now() where event_id=p_event;
+    return 'review';
+  end if;
   update public.purchases set status='refunded',refunded_at=now() where checkout_session_id=p_session;
   update public.stripe_events set status='processed',processed_at=now() where event_id=p_event;
   return 'refunded';
