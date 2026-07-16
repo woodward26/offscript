@@ -6,6 +6,15 @@ const sql = readFileSync(
   "utf8",
 );
 
+function functionBody(name) {
+  const match = sql.match(new RegExp(
+    `create or replace function public\\.${name}\\b[\\s\\S]*?as \\$\\$([\\s\\S]*?)\\$\\$;`,
+    "i",
+  ));
+  expect(match, `${name} should be defined`).not.toBeNull();
+  return match[1];
+}
+
 describe("launch database migration", () => {
   it.each([
     "profiles", "credit_units", "credit_events", "trips", "planning_jobs",
@@ -99,6 +108,53 @@ describe("launch database migration", () => {
   it("locks and rejects an expired promotional credit at initial completion", () => {
     expect(sql).toMatch(
       /if v_job\.kind='initial' then\s+select \* into v_credit from public\.credit_units as cu\s+where cu\.id=v_job\.credit_id for update;[\s\S]*?if v_credit\.class='promotional' and v_credit\.expires_at<=now\(\) then raise exception 'credit_expired'; end if;/i,
+    );
+  });
+
+  it("routes manual and expiry releases through one guarded credit transition", () => {
+    expect(functionBody("release_planning_job")).toMatch(
+      /perform public\.release_reserved_credit\(p_user,v_job\.credit_id,p_job\);/i,
+    );
+    expect(functionBody("release_expired_jobs")).toMatch(
+      /perform public\.release_reserved_credit\(p_user,r\.credit_id,r\.id\);/i,
+    );
+    expect(functionBody("release_reserved_credit")).toMatch(
+      /where cu\.id=p_credit and cu\.user_id=p_user and cu\.status='reserved' and cu\.reservation_id=p_job\s+for update;/i,
+    );
+  });
+
+  it("keeps purchase-before-credit lock ordering when releasing Stripe credits", () => {
+    expect(functionBody("release_reserved_credit")).toMatch(
+      /if v_credit\.source_type='stripe_checkout' then\s+select p\.status into v_purchase_status from public\.purchases as p\s+where p\.user_id=p_user and p\.checkout_session_id=v_credit\.source_id\s+for update;\s+end if;[\s\S]*?select \* into v_credit from public\.credit_units as cu[\s\S]*?for update;/i,
+    );
+  });
+
+  it("returns a released paid credit to available while its purchase remains paid", () => {
+    expect(functionBody("release_reserved_credit")).toMatch(
+      /when v_credit\.source_type='stripe_checkout' and v_purchase_status in \('review','refunded'\) then 'refunded'::public\.credit_status[\s\S]*?else 'available'::public\.credit_status\s+end/i,
+    );
+  });
+
+  it("refunds a released Stripe credit when its exact source purchase is under refund review", () => {
+    const body = functionBody("release_reserved_credit");
+    expect(body).toMatch(
+      /where p\.user_id=p_user and p\.checkout_session_id=v_credit\.source_id\s+for update;/i,
+    );
+    expect(body).toMatch(
+      /when v_credit\.source_type='stripe_checkout' and v_purchase_status in \('review','refunded'\) then 'refunded'::public\.credit_status/i,
+    );
+    expect(body).toMatch(
+      /case when v_status='refunded' then 'refund' when v_status='expired' then 'expire' else 'release' end/i,
+    );
+  });
+
+  it("retains promotional expiry semantics without consulting an unrelated purchase", () => {
+    const body = functionBody("release_reserved_credit");
+    expect(body).toMatch(
+      /if v_credit\.source_type='stripe_checkout' then[\s\S]*?select p\.status[\s\S]*?end if;/i,
+    );
+    expect(body).toMatch(
+      /when v_credit\.expires_at is not null and v_credit\.expires_at<=now\(\) then 'expired'::public\.credit_status/i,
     );
   });
 });

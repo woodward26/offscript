@@ -166,20 +166,46 @@ begin
 end;
 $$;
 
+create or replace function public.release_reserved_credit(p_user uuid,p_credit uuid,p_job uuid)
+returns public.credit_status language plpgsql security definer set search_path = public as $$
+declare v_credit public.credit_units%rowtype; v_purchase_status text; v_status public.credit_status;
+begin
+  select * into v_credit from public.credit_units as cu
+  where cu.id=p_credit and cu.user_id=p_user;
+  if not found then return null; end if;
+  if v_credit.source_type='stripe_checkout' then
+    select p.status into v_purchase_status from public.purchases as p
+    where p.user_id=p_user and p.checkout_session_id=v_credit.source_id
+    for update;
+  end if;
+  select * into v_credit from public.credit_units as cu
+  where cu.id=p_credit and cu.user_id=p_user and cu.status='reserved' and cu.reservation_id=p_job
+  for update;
+  if not found then return null; end if;
+  v_status := case
+    when v_credit.source_type='stripe_checkout' and v_purchase_status in ('review','refunded') then 'refunded'::public.credit_status
+    when v_credit.expires_at is not null and v_credit.expires_at<=now() then 'expired'::public.credit_status
+    else 'available'::public.credit_status
+  end;
+  update public.credit_units as cu set status=v_status,reservation_id=null,updated_at=now()
+  where cu.id=p_credit and cu.user_id=p_user and cu.status='reserved' and cu.reservation_id=p_job;
+  perform public.append_credit_event(p_credit,p_user,
+    case when v_status='refunded' then 'refund' when v_status='expired' then 'expire' else 'release' end,
+    p_job::text);
+  return v_status;
+end;
+$$;
+
 create or replace function public.release_expired_jobs(p_user uuid)
 returns integer language plpgsql security definer set search_path = public as $$
-declare r record; v_status public.credit_status; v_count integer := 0;
+declare r record; v_count integer := 0;
 begin
   for r in select id,credit_id from public.planning_jobs
     where user_id=p_user and status='reserved' and expires_at<=now() for update
   loop
     update public.planning_jobs set status='expired',failure_code='job_expired',completed_at=now() where id=r.id;
     if r.credit_id is not null then
-      select case when expires_at is not null and expires_at<=now()
-        then 'expired'::public.credit_status else 'available'::public.credit_status end
-      into v_status from public.credit_units where id=r.credit_id;
-      update public.credit_units set status=v_status,reservation_id=null,updated_at=now() where id=r.credit_id;
-      perform public.append_credit_event(r.credit_id,p_user,case when v_status='expired' then 'expire' else 'release' end,r.id::text);
+      perform public.release_reserved_credit(p_user,r.credit_id,r.id);
     end if;
     v_count := v_count + 1;
   end loop;
@@ -264,16 +290,13 @@ $$;
 
 create or replace function public.release_planning_job(p_user uuid,p_job uuid,p_failure text)
 returns boolean language plpgsql security definer set search_path = public as $$
-declare v_job public.planning_jobs%rowtype; v_status public.credit_status;
+declare v_job public.planning_jobs%rowtype;
 begin
   select * into v_job from public.planning_jobs where id=p_job and user_id=p_user for update;
   if not found or v_job.status<>'reserved' then return false; end if;
   update public.planning_jobs set status='released',failure_code=left(p_failure,80),completed_at=now() where id=p_job;
   if v_job.credit_id is not null then
-    select case when expires_at is not null and expires_at<=now() then 'expired'::public.credit_status else 'available'::public.credit_status end
-    into v_status from public.credit_units where id=v_job.credit_id;
-    update public.credit_units set status=v_status,reservation_id=null,updated_at=now() where id=v_job.credit_id;
-    perform public.append_credit_event(v_job.credit_id,p_user,case when v_status='expired' then 'expire' else 'release' end,p_job::text);
+    perform public.release_reserved_credit(p_user,v_job.credit_id,p_job);
   end if;
   return true;
 end;
@@ -366,6 +389,7 @@ revoke all on function public.append_credit_event(uuid,uuid,text,text,jsonb) fro
 revoke all on function public.grant_units(uuid,public.credit_class,integer,text,text,timestamptz) from public, anon, authenticated;
 revoke all on function public.grant_initial_free_credit(uuid) from public, anon, authenticated;
 revoke all on function public.expire_user_promotions(uuid) from public, anon, authenticated;
+revoke all on function public.release_reserved_credit(uuid,uuid,uuid) from public, anon, authenticated;
 revoke all on function public.release_expired_jobs(uuid) from public, anon, authenticated;
 revoke all on function public.reserve_initial_job(uuid) from public, anon, authenticated;
 revoke all on function public.reserve_revision_job(uuid,uuid) from public, anon, authenticated;
