@@ -71,7 +71,9 @@ where status = 'reserved';
 create table public.purchases (
   checkout_session_id text primary key,
   user_id uuid not null references auth.users(id) on delete restrict,
-  payment_intent_id text,
+  payment_intent_id text not null unique,
+  stripe_customer_id text not null check (stripe_customer_id ~ '^cus_[A-Za-z0-9]+$'),
+  stripe_price_id text not null check (stripe_price_id ~ '^price_[A-Za-z0-9]+$'),
   package_key text not null check (package_key in ('single','three','ten')),
   quantity integer not null check (quantity in (1,3,10)),
   amount_total integer not null check (amount_total >= 0),
@@ -278,14 +280,14 @@ end;
 $$;
 
 create or replace function public.grant_purchase_credits(
-  p_event text,p_session text,p_user uuid,p_payment text,p_package text,p_quantity integer,p_amount integer
+  p_event text,p_session text,p_user uuid,p_payment text,p_customer text,p_price text,p_package text,p_quantity integer,p_amount integer
 ) returns integer language plpgsql security definer set search_path = public as $$
 declare v_granted integer;
 begin
   insert into public.stripe_events(event_id,event_type,status) values(p_event,'checkout.session.completed','processing') on conflict do nothing;
   if not found then return 0; end if;
-  insert into public.purchases(checkout_session_id,user_id,payment_intent_id,package_key,quantity,amount_total,currency,status)
-  values(p_session,p_user,p_payment,p_package,p_quantity,p_amount,'usd','paid');
+  insert into public.purchases(checkout_session_id,user_id,payment_intent_id,stripe_customer_id,stripe_price_id,package_key,quantity,amount_total,currency,status)
+  values(p_session,p_user,p_payment,p_customer,p_price,p_package,p_quantity,p_amount,'usd','paid');
   select public.grant_units(p_user,'paid',p_quantity,'stripe_checkout',p_session,null) into v_granted;
   update public.stripe_events set status='processed',processed_at=now() where event_id=p_event;
   return v_granted;
@@ -370,7 +372,7 @@ revoke all on function public.reserve_revision_job(uuid,uuid) from public, anon,
 revoke all on function public.authorize_planning_call(uuid,uuid) from public, anon, authenticated;
 revoke all on function public.complete_planning_job(uuid,uuid,jsonb) from public, anon, authenticated;
 revoke all on function public.release_planning_job(uuid,uuid,text) from public, anon, authenticated;
-revoke all on function public.grant_purchase_credits(text,text,uuid,text,text,integer,integer) from public, anon, authenticated;
+revoke all on function public.grant_purchase_credits(text,text,uuid,text,text,text,text,integer,integer) from public, anon, authenticated;
 revoke all on function public.refund_purchase_credits(text,text) from public, anon, authenticated;
 revoke all on function public.redeem_promotion(uuid,date,timestamptz) from public, anon, authenticated;
 
@@ -381,6 +383,6 @@ grant execute on function public.reserve_revision_job(uuid,uuid) to service_role
 grant execute on function public.authorize_planning_call(uuid,uuid) to service_role;
 grant execute on function public.complete_planning_job(uuid,uuid,jsonb) to service_role;
 grant execute on function public.release_planning_job(uuid,uuid,text) to service_role;
-grant execute on function public.grant_purchase_credits(text,text,uuid,text,text,integer,integer) to service_role;
+grant execute on function public.grant_purchase_credits(text,text,uuid,text,text,text,text,integer,integer) to service_role;
 grant execute on function public.refund_purchase_credits(text,text) to service_role;
 grant execute on function public.redeem_promotion(uuid,date,timestamptz) to service_role;

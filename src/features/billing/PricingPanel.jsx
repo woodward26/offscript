@@ -1,8 +1,4 @@
-const packages = [
-  { key: "single", quantity: 1, price: "$4.99", perTrip: "$4.99 per trip", note: "A quick city escape" },
-  { key: "three", quantity: 3, price: "$11.99", perTrip: "$4.00 per trip", note: "Best value for most trips", recommended: true },
-  { key: "ten", quantity: 10, price: "$29.99", perTrip: "$3.00 per trip", note: "For frequent travelers" },
-];
+import { TRIP_PACKAGE_LIST, formatUsd } from "../../../shared/tripPackages.js";
 
 export function PricingPanel({ onChoose, busyKey = "", error = "" }) {
   const busy = Boolean(busyKey);
@@ -17,11 +13,13 @@ export function PricingPanel({ onChoose, busyKey = "", error = "" }) {
         <span className="offscript-pricing-secure" aria-label="Secure payment">Secure checkout</span>
       </div>
       <p className="offscript-pricing-intro">
-        Every credit unlocks one complete, live-researched itinerary plus two revisions.
+        Every credit unlocks one complete, live-researched itinerary plus two revisions within 7 days.
       </p>
       <div className="offscript-pricing-grid">
-        {packages.map((item) => {
+        {TRIP_PACKAGE_LIST.map((item) => {
           const itemBusy = busyKey === item.key;
+          const price = formatUsd(item.amount);
+          const perTrip = `${formatUsd(item.amount / item.quantity)} per trip`;
           return (
             <button
               key={item.key}
@@ -31,13 +29,13 @@ export function PricingPanel({ onChoose, busyKey = "", error = "" }) {
               disabled={busy}
               aria-label={itemBusy
                 ? `Opening checkout for ${item.quantity} trips`
-                : `Buy ${item.quantity} ${item.quantity === 1 ? "trip" : "trips"} for ${item.price}`}
+                : `Buy ${item.quantity} ${item.quantity === 1 ? "trip" : "trips"} for ${price}`}
               aria-busy={itemBusy ? "true" : undefined}
             >
               {item.recommended && <span className="offscript-price-badge">RECOMMENDED</span>}
               <span className="offscript-price-quantity">{item.quantity} {item.quantity === 1 ? "trip" : "trips"}</span>
-              <strong>{item.price}</strong>
-              <span className="offscript-price-unit">{item.perTrip}</span>
+              <strong>{price}</strong>
+              <span className="offscript-price-unit">{perTrip}</span>
               <span className="offscript-price-note">{itemBusy ? "Opening secure checkout…" : item.note}</span>
               <span className="offscript-price-action" aria-hidden="true">Choose pack <b>→</b></span>
             </button>

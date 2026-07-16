@@ -23,9 +23,16 @@ import {
   revisionIsEligible,
 } from "./features/billing/planningLifecycle.js";
 import { PricingPanel } from "./features/billing/PricingPanel.jsx";
+import {
+  clearCheckoutAttempt,
+  loadCheckoutAttempt,
+  reconcileCheckoutAttempt,
+  saveCheckoutAttempt,
+} from "./features/billing/checkoutReconciliation.js";
 import { TurnstileWidget } from "./features/security/TurnstileWidget.jsx";
 import { authenticatedFetch } from "./lib/authenticatedFetch.js";
 import { getPublicConfig } from "./lib/publicConfig.js";
+import { isTrustedStripeCheckoutUrl } from "../shared/checkout.js";
 
 // ---------- design tokens ----------
 const T = {
@@ -1099,6 +1106,8 @@ export default function OffScript() {
   const [checkoutBusyKey, setCheckoutBusyKey] = useState("");
   const [checkoutError, setCheckoutError] = useState("");
   const [checkoutNotice, setCheckoutNotice] = useState("");
+  const [checkoutDelayed, setCheckoutDelayed] = useState(false);
+  const [checkoutRetryKey, setCheckoutRetryKey] = useState(0);
   const pricingRef = useRef(null);
   const checkoutInFlightRef = useRef(false);
   const generationInFlightRef = useRef(false);
@@ -1136,62 +1145,74 @@ export default function OffScript() {
     const url = new URL(window.location.href);
     const params = url.searchParams;
     const checkoutState = params.get("checkout");
-    if (checkoutState === "cancelled") {
+    const removeCheckoutQuery = () => {
       params.delete("checkout");
       window.history.replaceState({}, "", `${url.pathname}${params.size ? `?${params}` : ""}${url.hash}`);
-      try { sessionStorage.removeItem("offscript:checkout-balance"); } catch {}
+    };
+    if (checkoutState === "cancelled") {
+      removeCheckoutQuery();
+      clearCheckoutAttempt(sessionStorage);
       setPricingOpen(true);
-      setCheckoutError("Checkout was cancelled. No charge was made.");
+      setCheckoutDelayed(false);
+      setCheckoutNotice("");
+      setCheckoutError("Checkout was cancelled or closed. This return page did not add any credits.");
       return undefined;
     }
     if (checkoutState !== "success" || !session?.access_token) return undefined;
 
+    const attempt = loadCheckoutAttempt(sessionStorage, session.user?.id || "");
+    if (!attempt) {
+      removeCheckoutQuery();
+      clearCheckoutAttempt(sessionStorage);
+      setPricingOpen(true);
+      setCheckoutDelayed(false);
+      setCheckoutError("");
+      setCheckoutNotice("This return link could not be matched to a checkout started in this browser. Check your account balance before trying again.");
+      return undefined;
+    }
+
     let active = true;
     let timer;
-    let baseline = Number.NaN;
-    try {
-      const baselineValue = sessionStorage.getItem("offscript:checkout-balance");
-      baseline = baselineValue === null ? Number.NaN : Number(baselineValue);
-    } catch {}
+    let resolveWait;
+    const initiatingToken = session.access_token;
     setPricingOpen(true);
     setCheckoutError("");
-    setCheckoutNotice("Payment received. Adding your trip credits…");
+    setCheckoutDelayed(false);
+    setCheckoutNotice("Checking your account for a verified increase in trip credits…");
 
-    const wait = (delay) => new Promise((resolve) => { timer = setTimeout(resolve, delay); });
-    const finish = () => {
-      params.delete("checkout");
-      window.history.replaceState({}, "", `${url.pathname}${params.size ? `?${params}` : ""}${url.hash}`);
-      try { sessionStorage.removeItem("offscript:checkout-balance"); } catch {}
-    };
+    const wait = (delay) => new Promise((resolve) => {
+      resolveWait = resolve;
+      timer = setTimeout(() => {
+        resolveWait = null;
+        resolve();
+      }, delay);
+    });
 
     void (async () => {
-      let balanceChanged = false;
-      for (const delay of [1000, 2000, 3000, 5000]) {
-        await wait(delay);
-        if (!active) return;
-        try {
-          const refreshed = await refreshAccount(session);
-          const nextBalance = Number(refreshed?.balance?.total);
-          balanceChanged = Number.isFinite(nextBalance)
-            && (!Number.isFinite(baseline) ? nextBalance > 0 : nextBalance > baseline);
-          if (balanceChanged) break;
-        } catch {
-          // Stripe retries webhooks; keep polling through brief account-read failures.
-        }
+      const result = await reconcileCheckoutAttempt({
+        attempt,
+        refresh: () => refreshAccount(session),
+        wait,
+        isCurrent: () => active && currentSessionRef.current?.access_token === initiatingToken,
+      });
+      if (!active || result.status === "interrupted") return;
+      if (result.status === "ready") {
+        removeCheckoutQuery();
+        clearCheckoutAttempt(sessionStorage);
+        setCheckoutDelayed(false);
+        setCheckoutNotice("Your account balance increased. Your new trip credits are ready.");
+        return;
       }
-      if (!active) return;
-      finish();
-      setPricingOpen(!balanceChanged);
-      setCheckoutNotice(balanceChanged
-        ? "Your trip credits are ready."
-        : "Payment is confirmed. Credits are still syncing; refresh your account in a moment.");
+      setCheckoutDelayed(true);
+      setCheckoutNotice("We have not detected new credits yet. Checkout may still be processing; no purchase has been confirmed by this page.");
     })();
 
     return () => {
       active = false;
       clearTimeout(timer);
+      resolveWait?.();
     };
-  }, [session?.access_token, refreshAccount]);
+  }, [session?.access_token, session?.user?.id, refreshAccount, checkoutRetryKey]);
 
   async function chooseTripPackage(packageKey) {
     if (!session?.access_token || checkoutInFlightRef.current) return;
@@ -1201,9 +1222,14 @@ export default function OffScript() {
     setCheckoutError("");
     setCheckoutNotice("");
     try {
-      try {
-        sessionStorage.setItem("offscript:checkout-balance", String(account?.balance?.total ?? 0));
-      } catch {}
+      const checkoutBaselineAccount = await refreshAccount(initiatingSession);
+      if (currentSessionRef.current?.access_token !== initiatingSession.access_token) {
+        throw new Error("Your account changed before checkout opened. Please try again.");
+      }
+      const checkoutBaseline = Number(checkoutBaselineAccount?.balance?.total);
+      if (!Number.isInteger(checkoutBaseline) || checkoutBaseline < 0) {
+        throw new Error("Your credit balance could not be verified. Please try again.");
+      }
       const result = await authenticatedFetch(fetch, session, "/api/checkout/session", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -1212,11 +1238,15 @@ export default function OffScript() {
       if (currentSessionRef.current?.access_token !== initiatingSession.access_token) {
         throw new Error("Your account changed before checkout opened. Please try again.");
       }
-      const checkoutUrl = new URL(result?.url);
-      if (checkoutUrl.protocol !== "https:") throw new Error("Checkout returned an unsafe address.");
+      if (!isTrustedStripeCheckoutUrl(result?.url)) throw new Error("Checkout returned an unsafe address.");
+      saveCheckoutAttempt(sessionStorage, {
+        baseline: checkoutBaseline,
+        userId: initiatingSession.user?.id || "",
+        startedAt: Date.now(),
+      });
       window.location.href = result.url;
     } catch (checkoutFailure) {
-      try { sessionStorage.removeItem("offscript:checkout-balance"); } catch {}
+      clearCheckoutAttempt(sessionStorage);
       setCheckoutError(checkoutFailure?.message || "Checkout could not open. Please try again.");
     } finally {
       checkoutInFlightRef.current = false;
@@ -2033,6 +2063,13 @@ export default function OffScript() {
               error={checkoutError}
             />
             {checkoutNotice && <p role="status" aria-live="polite" className="text-sm text-center mb-4" style={{ color: T.amber, fontFamily: "'Space Grotesk',sans-serif" }}>{checkoutNotice}</p>}
+            {checkoutDelayed && (
+              <button type="button" onClick={() => setCheckoutRetryKey((value) => value + 1)}
+                className="w-full rounded-xl px-4 py-3 text-sm font-bold mb-3"
+                style={{ minHeight: 44, background: "transparent", color: T.amber, border: `1px solid ${T.amber}`, fontFamily: "'Space Grotesk',sans-serif" }}>
+                Check for credits again
+              </button>
+            )}
             {account?.balance?.total > 0 && !checkoutBusyKey && (
               <button type="button" onClick={() => setPricingOpen(false)}
                 className="w-full rounded-xl px-4 py-3 text-sm font-bold"

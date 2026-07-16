@@ -78,10 +78,16 @@ describe("deployable v30 package", () => {
     expect(appSource).toContain("account?.balance?.total === 0");
     expect(appSource).toContain('authenticatedFetch(fetch, session, "/api/checkout/session"');
     expect(appSource).toContain("window.location.href = result.url");
-    expect(appSource).toContain("[1000, 2000, 3000, 5000]");
+    expect(appSource).toContain("reconcileCheckoutAttempt({");
+    expect(appSource).toContain("saveCheckoutAttempt(sessionStorage");
+    expect(appSource).toContain("const checkoutBaselineAccount = await refreshAccount(initiatingSession)");
+    expect(appSource).toContain("baseline: checkoutBaseline");
     expect(appSource).toContain('checkoutState !== "success"');
     expect(appSource).toContain('params.delete("checkout")');
     expect(appSource).toContain("window.history.replaceState");
+    expect(appSource).toContain("Check for credits again");
+    expect(appSource).not.toContain("Payment received");
+    expect(appSource).not.toContain("Payment is confirmed");
   });
 
   it("guards Checkout Session creation synchronously and rejects stale account responses", () => {
@@ -90,6 +96,8 @@ describe("deployable v30 package", () => {
     expect(appSource).toContain("checkoutInFlightRef.current = true");
     expect(appSource).toContain("currentSessionRef.current?.access_token !== initiatingSession.access_token");
     expect(appSource).toContain("checkoutInFlightRef.current = false");
+    expect(appSource).toContain("isTrustedStripeCheckoutUrl(result?.url)");
+    expect(appSource).not.toContain("checkoutUrl.protocol");
   });
 
   it("checks the initiating identity before completion and publication", () => {

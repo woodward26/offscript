@@ -49,6 +49,7 @@ describe("POST /api/checkout/session", () => {
     expect(mocks.requireUser).toHaveBeenCalledWith(request, env);
     expect(create).toHaveBeenCalledWith({
       mode: "payment",
+      customer_creation: "always",
       line_items: [{ price: "price_3", quantity: 1 }],
       success_url: "https://offscript.test/?checkout=success",
       cancel_url: "https://offscript.test/?checkout=cancelled",
@@ -58,6 +59,7 @@ describe("POST /api/checkout/session", () => {
         user_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
         package_key: "three",
         quantity: "3",
+        price_id: "price_3",
       },
       payment_intent_data: {
         metadata: {
@@ -109,6 +111,20 @@ describe("POST /api/checkout/session", () => {
   it("fails closed when Stripe does not return a hosted checkout URL", async () => {
     mocks.createStripe.mockReturnValue({ checkout: { sessions: { create: vi.fn().mockResolvedValue({ url: null }) } } });
     const response = await onRequestPost({ request: checkoutRequest({ packageKey: "ten" }), env });
+    expect(response.status).toBe(503);
+  });
+
+  it.each([
+    "http://checkout.stripe.com/c/pay_123",
+    "https://checkout.stripe.com.evil.test/c/pay_123",
+    "https://checkout.stripe.com@evil.test/c/pay_123",
+    "https://user@checkout.stripe.com/c/pay_123",
+    "https://checkout.stripe.com:444/c/pay_123",
+  ])("rejects an unsafe Stripe response URL: %s", async (url) => {
+    mocks.createStripe.mockReturnValue({
+      checkout: { sessions: { create: vi.fn().mockResolvedValue({ url }) } },
+    });
+    const response = await onRequestPost({ request: checkoutRequest({ packageKey: "single" }), env });
     expect(response.status).toBe(503);
   });
 });

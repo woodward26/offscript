@@ -22,6 +22,11 @@ describe("PricingPanel", () => {
     expect(screen.queryByText(/PayPal/i)).not.toBeInTheDocument();
   });
 
+  it("discloses the seven-day revision window", () => {
+    render(<PricingPanel onChoose={() => {}} busyKey="" />);
+    expect(screen.getByText(/two revisions within 7 days/i)).toBeInTheDocument();
+  });
+
   it("disables every package and announces progress while checkout opens", () => {
     render(<PricingPanel onChoose={() => {}} busyKey="three" />);
     expect(screen.getAllByRole("button")).toHaveLength(3);

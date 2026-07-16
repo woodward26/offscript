@@ -16,9 +16,29 @@ async function readRawBody(request) {
   if (contentLength && /^\d+$/.test(contentLength) && Number(contentLength) > maxWebhookBytes) {
     throw Object.assign(new Error("Request too large"), { code: "REQUEST_TOO_LARGE" });
   }
-  const rawBody = await request.text();
-  if (new TextEncoder().encode(rawBody).byteLength > maxWebhookBytes) {
-    throw Object.assign(new Error("Request too large"), { code: "REQUEST_TOO_LARGE" });
+  const reader = request.body?.getReader();
+  if (!reader) return new Uint8Array(0);
+  const chunks = [];
+  let byteLength = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      byteLength += value.byteLength;
+      if (byteLength > maxWebhookBytes) {
+        await reader.cancel().catch(() => {});
+        throw Object.assign(new Error("Request too large"), { code: "REQUEST_TOO_LARGE" });
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const rawBody = new Uint8Array(byteLength);
+  let offset = 0;
+  for (const chunk of chunks) {
+    rawBody.set(chunk, offset);
+    offset += chunk.byteLength;
   }
   return rawBody;
 }
@@ -26,6 +46,14 @@ async function readRawBody(request) {
 function requireString(value) {
   if (typeof value !== "string" || !value) invalidEvent();
   return value;
+}
+
+function requireStripeId(value, prefix) {
+  const id = typeof value === "string"
+    ? value
+    : (value && typeof value === "object" && !Array.isArray(value) ? value.id : null);
+  if (typeof id !== "string" || !(new RegExp(`^${prefix}_[A-Za-z0-9]+$`)).test(id)) invalidEvent();
+  return id;
 }
 
 function packageForCheckout(env, session) {
@@ -39,6 +67,7 @@ function packageForCheckout(env, session) {
   const userId = requireString(session.metadata?.user_id);
   if (!uuidPattern.test(userId) || session.client_reference_id !== userId) invalidEvent();
   if (session.metadata?.quantity !== String(selected.quantity)) invalidEvent();
+  if (session.metadata?.price_id !== selected.priceId) invalidEvent();
   if (session.amount_total !== selected.amount || session.currency !== "usd") invalidEvent();
   return { selected, userId };
 }
@@ -49,12 +78,15 @@ async function processCheckout(admin, env, event) {
   if (session.payment_status !== "paid") return false;
   const { selected, userId } = packageForCheckout(env, session);
   const sessionId = requireString(session.id);
-  const paymentIntent = requireString(session.payment_intent);
+  const paymentIntent = requireStripeId(session.payment_intent, "pi");
+  const customerId = requireStripeId(session.customer, "cus");
   const { error } = await admin.rpc("grant_purchase_credits", {
     p_event: event.id,
     p_session: sessionId,
     p_user: userId,
     p_payment: paymentIntent,
+    p_customer: customerId,
+    p_price: selected.priceId,
     p_package: selected.key,
     p_quantity: selected.quantity,
     p_amount: selected.amount,

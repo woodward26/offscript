@@ -62,6 +62,19 @@ describe("launch database migration", () => {
     );
   });
 
+  it("persists exact Stripe reconciliation identifiers through the grant RPC", () => {
+    expect(sql).toMatch(/payment_intent_id text not null unique/i);
+    expect(sql).toMatch(/stripe_customer_id text not null/i);
+    expect(sql).toMatch(/stripe_price_id text not null/i);
+    expect(sql).toMatch(
+      /grant_purchase_credits\(\s*p_event text,p_session text,p_user uuid,p_payment text,p_customer text,p_price text,p_package text,p_quantity integer,p_amount integer/i,
+    );
+    expect(sql).toMatch(
+      /insert into public\.purchases\(checkout_session_id,user_id,payment_intent_id,stripe_customer_id,stripe_price_id,package_key,quantity,amount_total,currency,status\)\s+values\(p_session,p_user,p_payment,p_customer,p_price,p_package,p_quantity,p_amount,'usd','paid'\)/i,
+    );
+    expect(sql).toMatch(/grant_purchase_credits\(text,text,uuid,text,text,text,text,integer,integer\) to service_role/i);
+  });
+
   it("locks and rejects an expired promotional credit at initial completion", () => {
     expect(sql).toMatch(
       /if v_job\.kind='initial' then\s+select \* into v_credit from public\.credit_units as cu\s+where cu\.id=v_job\.credit_id for update;[\s\S]*?if v_credit\.class='promotional' and v_credit\.expires_at<=now\(\) then raise exception 'credit_expired'; end if;/i,

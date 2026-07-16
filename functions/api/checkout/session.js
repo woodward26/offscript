@@ -1,6 +1,7 @@
 import { requireUser } from "../../_shared/auth.js";
 import { apiError, json, readJson } from "../../_shared/http.js";
 import { createStripe, getPackage } from "../../_shared/stripe.js";
+import { isTrustedStripeCheckoutUrl } from "../../../shared/checkout.js";
 
 const safeAuthErrors = new Map([
   ["AUTH_REQUIRED", { status: 401, message: "Sign in to continue." }],
@@ -18,12 +19,6 @@ function checkoutUnavailable() {
     "Checkout is temporarily unavailable. Please try again.",
     503,
   );
-}
-
-function isHostedCheckoutUrl(value) {
-  if (typeof value !== "string") return false;
-  try { return new URL(value).protocol === "https:"; }
-  catch { return false; }
 }
 
 export async function onRequestPost({ request, env }) {
@@ -44,6 +39,7 @@ export async function onRequestPost({ request, env }) {
     const origin = new URL(request.url).origin;
     const checkout = await stripe.checkout.sessions.create({
       mode: "payment",
+      customer_creation: "always",
       line_items: [{ price: selected.priceId, quantity: 1 }],
       success_url: `${origin}/?checkout=success`,
       cancel_url: `${origin}/?checkout=cancelled`,
@@ -53,13 +49,14 @@ export async function onRequestPost({ request, env }) {
         user_id: user.id,
         package_key: selected.key,
         quantity: String(selected.quantity),
+        price_id: selected.priceId,
       },
       payment_intent_data: {
         metadata: { user_id: user.id, package_key: selected.key },
       },
     });
 
-    if (!isHostedCheckoutUrl(checkout?.url)) return checkoutUnavailable();
+    if (!isTrustedStripeCheckoutUrl(checkout?.url)) return checkoutUnavailable();
     return json({ url: checkout.url });
   } catch (error) {
     if (safeAuthError(error)) return apiError(error.code, error.message, error.status);
