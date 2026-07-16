@@ -7,6 +7,11 @@ export async function readAccountSummary(admin, user) {
   const available = (credits || []).filter((credit) =>
     credit.status === "available" && (!credit.expires_at || Date.parse(credit.expires_at) > Date.now()));
   const count = (name) => available.filter((credit) => credit.class === name).length;
+  const promotionalExpiresAt = available
+    .filter((credit) => credit.class === "promotional" && credit.expires_at)
+    .reduce((earliest, credit) => (!earliest || Date.parse(credit.expires_at) < Date.parse(earliest)
+      ? credit.expires_at
+      : earliest), null);
   return {
     user,
     balance: {
@@ -14,6 +19,7 @@ export async function readAccountSummary(admin, user) {
       free: count("free"),
       paid: count("paid"),
       promotional: count("promotional"),
+      promotionalExpiresAt,
     },
     activeTrip: null,
   };

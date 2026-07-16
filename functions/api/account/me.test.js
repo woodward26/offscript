@@ -31,6 +31,31 @@ describe("account summary", () => {
     await expect(response.json()).resolves.toMatchObject({ balance: { total: 1, free: 1 } });
   });
 
+  it("returns the earliest available promotional credit expiration", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: 1, error: null });
+    const select = vi.fn().mockReturnValue({
+      eq: () => ({ order: async () => ({ data: [
+        { class: "promotional", status: "available", expires_at: "2099-09-01T00:00:00.000Z" },
+        { class: "paid", status: "available", expires_at: null },
+        { class: "promotional", status: "available", expires_at: "2098-08-01T00:00:00.000Z" },
+        { class: "promotional", status: "available", expires_at: "2020-01-01T00:00:00.000Z" },
+      ], error: null }) }),
+    });
+    const response = await handleAccountMe({
+      user: { id: "user-1", email: "friend@example.com", isAdmin: false },
+      admin: { rpc, from: vi.fn().mockReturnValue({ select }) },
+    });
+
+    expect(select).toHaveBeenCalledWith("class,status,expires_at");
+    await expect(response.json()).resolves.toMatchObject({
+      balance: {
+        total: 3,
+        promotional: 2,
+        promotionalExpiresAt: "2098-08-01T00:00:00.000Z",
+      },
+    });
+  });
+
   it("normalizes an asynchronous account read failure without exposing details", async () => {
     mocks.requireUser.mockResolvedValue({
       id: "user-1", email: "friend@example.com", isAdmin: false,

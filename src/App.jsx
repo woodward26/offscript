@@ -6,6 +6,8 @@ import {
   loadTripAlert,
 } from "./features/alerts/alertService.js";
 import { canOpenTripCode } from "./features/trips/tripCode.js";
+import { AccountMenu } from "./features/auth/AccountMenu.jsx";
+import { useAuth } from "./features/auth/AuthProvider.jsx";
 
 // ---------- design tokens ----------
 const T = {
@@ -1035,6 +1037,14 @@ function TravelEssentials({ form, meta, days = [] }) {
 
 // ---------- main ----------
 export default function OffScript() {
+  const {
+    session,
+    account,
+    loading: authLoading,
+    signOut,
+    requireSignIn,
+    refreshAccount,
+  } = useAuth();
   const [form, setForm] = useState({
     city: "", surprise: false, hotel: "", startDate: "", endDate: "", startTime: "", endTime: "", males: 2, females: 2, kids: 0,
     ageRanges: ["25–29"], music: [], vibes: [], otherVibe: "", barStyles: [], dietary: [], budget: "$$", getAround: "Walk + transit", notes: "",
@@ -1574,7 +1584,7 @@ export default function OffScript() {
         @keyframes drift2{from{transform:translate(0,0) scale(1.1)}to{transform:translate(-50px,-30px) scale(1)}}
         .rise{animation:rise .55s cubic-bezier(.22,1,.36,1) both}
         .balance{text-wrap:balance}
-        input:focus-visible,button:focus-visible{outline:2px solid #8B6CFF;outline-offset:2px}
+        input:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid #B5A4FF;outline-offset:3px}
         @media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
         @media print{
           .no-print,details,a[target]{display:none!important}
@@ -1597,17 +1607,29 @@ export default function OffScript() {
       <div className="max-w-2xl mx-auto px-4 py-8" style={{ position: "relative", zIndex: 1 }}>
         {/* header */}
         <div className="mb-8 rise">
-          <div className="inline-flex items-center gap-1.5 text-xs px-3 py-1 rounded-full mb-3"
-            style={{ background: "rgba(139,108,255,0.12)", border: "1px solid rgba(139,108,255,0.35)", color: "#C9BCFF", fontFamily: "'Space Grotesk',sans-serif", backdropFilter: "blur(8px)" }}>
-            ✦ Researched live from the web
+          <div className="flex items-start justify-between gap-3">
+            <div style={{ minWidth: 0 }}>
+              <div className="inline-flex items-center gap-1.5 text-xs px-3 py-1 rounded-full mb-3"
+                style={{ background: "rgba(139,108,255,0.12)", border: "1px solid rgba(139,108,255,0.35)", color: "#C9BCFF", fontFamily: "'Space Grotesk',sans-serif", backdropFilter: "blur(8px)" }}>
+                ✦ Researched live from the web
+              </div>
+              <div className="balance" style={{ fontFamily: "'Unbounded',sans-serif", fontWeight: 800, letterSpacing: "-0.02em", fontSize: "clamp(2rem, 6vw, 3.25rem)", lineHeight: 1.05 }}>
+                OFF<span style={{ background: "linear-gradient(90deg,#FF6B4A,#8B6CFF)", WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent" }}>SCRIPT</span>
+                <span className="text-xs ml-2 align-middle" style={{ color: T.inkDim, fontFamily: "'Space Grotesk',sans-serif", fontWeight: 400, letterSpacing: "normal" }}>v30</span>
+              </div>
+              <p className="text-sm mt-2" style={{ color: T.inkDim, fontFamily: "'Space Grotesk',sans-serif", maxWidth: "58ch" }}>
+                One-of-a-kind city itineraries, researched live from X, Reddit & the web — new openings and what locals actually do.
+              </p>
+            </div>
+            <AccountMenu
+              session={session}
+              account={account}
+              loading={authLoading}
+              onSignIn={requireSignIn}
+              onSignOut={signOut}
+              onRefresh={refreshAccount}
+            />
           </div>
-          <div className="balance" style={{ fontFamily: "'Unbounded',sans-serif", fontWeight: 800, letterSpacing: "-0.02em", fontSize: "clamp(2.25rem, 6vw, 3.25rem)", lineHeight: 1.05 }}>
-            OFF<span style={{ background: "linear-gradient(90deg,#FF6B4A,#8B6CFF)", WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent" }}>SCRIPT</span>
-            <span className="text-xs ml-2 align-middle" style={{ color: T.inkDim, fontFamily: "'Space Grotesk',sans-serif", fontWeight: 400, letterSpacing: "normal" }}>v30</span>
-          </div>
-          <p className="text-sm mt-2" style={{ color: T.inkDim, fontFamily: "'Space Grotesk',sans-serif", maxWidth: "58ch" }}>
-            One-of-a-kind city itineraries, researched live from X, Reddit & the web — new openings and what locals actually do.
-          </p>
         </div>
 
         {/* ---------- FORM — glass command console ---------- */}
