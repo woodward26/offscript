@@ -19,6 +19,20 @@ describe("alert service", () => {
     expect(fetchImpl).toHaveBeenCalledWith("/api/alert/ABC234");
   });
 
+  it("preserves valid stop context for duplicate-name navigation", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({
+        at: 123,
+        changed: [{ name: "Market", note: "Hours moved", dayIndex: 1, stopIndex: 2, date: "Saturday" }],
+      })),
+    );
+
+    await expect(loadTripAlert("ABC234", fetchImpl)).resolves.toEqual({
+      at: 123,
+      changed: [{ name: "Market", note: "Hours moved", dayIndex: 1, stopIndex: 2, date: "Saturday" }],
+    });
+  });
+
   it.each([
     null,
     {},

@@ -82,7 +82,7 @@ export function TripAlertBanner({
         <button
           type="button"
           style={actionStyle}
-          onClick={() => onViewStop?.(first.name)}
+          onClick={() => onViewStop?.(first.name, first)}
         >
           View affected stop
         </button>
@@ -95,7 +95,7 @@ export function TripAlertBanner({
               background: `linear-gradient(120deg, ${palette.coral}, ${palette.violet})`,
               color: "#fff",
             }}
-            onClick={() => onRefreshDay(first.name)}
+            onClick={() => onRefreshDay(first.name, first)}
           >
             Refresh affected day
           </button>

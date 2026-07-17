@@ -35,9 +35,22 @@ describe("TripAlertBanner", () => {
       screen.getByRole("button", { name: "Dismiss trip alert" }),
     );
 
-    expect(onViewStop).toHaveBeenCalledWith("Club Test");
-    expect(onRefreshDay).toHaveBeenCalledWith("Club Test");
+    expect(onViewStop).toHaveBeenCalledWith("Club Test", alert.changed[0]);
+    expect(onRefreshDay).toHaveBeenCalledWith("Club Test", alert.changed[0]);
     expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it("passes the alert context so duplicate stop names can resolve deterministically", () => {
+    const onViewStop = vi.fn();
+    const contextualAlert = {
+      at: 123,
+      changed: [{ name: "Market", note: "Hours moved", dayIndex: 2, stopIndex: 1 }],
+    };
+
+    render(<TripAlertBanner alert={contextualAlert} onViewStop={onViewStop} />);
+    fireEvent.click(screen.getByRole("button", { name: "View affected stop" }));
+
+    expect(onViewStop).toHaveBeenCalledWith("Market", contextualAlert.changed[0]);
   });
 
   it("does not render without actionable changes", () => {

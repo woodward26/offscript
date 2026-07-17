@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const appSource = readFileSync("src/App.jsx", "utf8");
+const stopCardSource = readFileSync("src/features/itinerary/ExpandableStopCard.jsx", "utf8");
 
 describe("deployable v30 package", () => {
   it.each([
@@ -118,7 +119,7 @@ describe("deployable v30 package", () => {
   it("mounts actionable trip alerts in the itinerary workspace", () => {
     expect(appSource).toContain('import { TripAlertBanner }');
     expect(appSource).toContain("<TripAlertBanner");
-    expect(appSource).toContain("data-stop-name={stop.name}");
+    expect(stopCardSource).toContain("data-stop-name={stopName}");
     expect(appSource).toContain('setActiveCode("DEV")');
   });
 
@@ -126,10 +127,10 @@ describe("deployable v30 package", () => {
     expect(appSource).toContain('import { DevDiagnostics }');
     expect(appSource).toContain('data-testid="offscript-app"');
     expect(appSource).toContain('data-testid="itinerary-workspace"');
-    expect(appSource).toContain('data-testid="itinerary-stop"');
+    expect(stopCardSource).toContain('data-testid="itinerary-stop"');
     expect(appSource).toContain('data-testid="compare-bar"');
     expect(appSource).toContain('data-testid="phrasebook"');
-    expect(appSource).toContain('data-testid="vote-control"');
+    expect(stopCardSource).toContain('className="stop-card-summary"');
     expect(appSource).toContain('<DevDiagnostics active={activeCode === "DEV"}');
   });
 
@@ -140,5 +141,22 @@ describe("deployable v30 package", () => {
     expect(appSource).toContain(
       '<div className="flex items-start justify-between gap-2 flex-wrap">',
     );
+  });
+
+  it("controls one expanded stop per day and opens alerts without DOM searching", () => {
+    expect(appSource).toContain("const [openStopByDay, setOpenStopByDay] = useState({})");
+    expect(appSource).toContain("toggleOpenStop(current, dayIndex, stopIndex)");
+    expect(appSource).toContain("reconcileOpenStops(current, previousDaysRef.current, days)");
+    expect(appSource).toContain("onViewStop={openAffectedStop}");
+    expect(appSource).toContain("focusAndScrollStop(stopSummaryRefs.current.get");
+    expect(appSource).not.toContain('document.querySelectorAll("[data-stop-name]")');
+  });
+
+  it("keeps expandable stop cards accessible and motion-safe", () => {
+    expect(stopCardSource).toContain("aria-expanded={expanded}");
+    expect(stopCardSource).toContain("aria-controls={panelId}");
+    expect(stopCardSource).toContain('role="region"');
+    expect(appSource).toContain("@media (prefers-reduced-motion: reduce)");
+    expect(appSource).toContain("min-height:72px");
   });
 });

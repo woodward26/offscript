@@ -6,12 +6,11 @@ const mountFixture = (includeAlert = true) => {
   document.body.innerHTML = `
     <main data-testid="offscript-app">
       <section data-testid="itinerary-workspace">
-        <article data-testid="itinerary-stop"></article>
-        <article data-testid="itinerary-stop"></article>
+        <article data-testid="itinerary-stop"><button class="stop-card-summary" aria-expanded="false">Stop one</button></article>
+        <article data-testid="itinerary-stop"><button class="stop-card-summary" aria-expanded="false">Stop two</button></article>
         <div data-testid="compare-bar"></div>
         <div data-testid="phrasebook"></div>
         ${includeAlert ? '<div data-testid="trip-alert-banner"></div>' : ""}
-        <button data-testid="vote-control">Vote</button>
       </section>
       <div id="diagnostics-host"></div>
     </main>`;

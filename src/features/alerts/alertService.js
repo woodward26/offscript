@@ -34,7 +34,14 @@ export async function loadTripAlert(code, fetchImpl = fetch) {
           typeof item.note === "string" &&
           item.note.trim(),
       )
-      .map((item) => ({ name: item.name.trim(), note: item.note.trim() }));
+      .map((item) => {
+        const normalized = { name: item.name.trim(), note: item.note.trim() };
+        if (Number.isInteger(item.dayIndex) && item.dayIndex >= 0) normalized.dayIndex = item.dayIndex;
+        if (Number.isInteger(item.stopIndex) && item.stopIndex >= 0) normalized.stopIndex = item.stopIndex;
+        if (typeof item.date === "string" && item.date.trim()) normalized.date = item.date.trim();
+        if (typeof item.stopId === "string" && item.stopId.trim()) normalized.stopId = item.stopId.trim();
+        return normalized;
+      });
 
     return changed.length ? { at: value.at, changed } : null;
   } catch {

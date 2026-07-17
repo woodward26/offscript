@@ -31,9 +31,14 @@ export const DEV_ASSERTIONS = [
     test: (root) => !!root.querySelector('[data-testid="trip-alert-banner"]'),
   },
   {
-    id: "voting",
-    label: "Voting controls mounted",
-    test: (root) => !!root.querySelector('[data-testid="vote-control"]'),
+    id: "stop-controls",
+    label: "Stop card controls mounted",
+    test: (root) => {
+      const controls = [...root.querySelectorAll(".stop-card-summary")];
+      return controls.length >= 2 && controls.every((control) => (
+        control.tagName === "BUTTON" && control.hasAttribute("aria-expanded")
+      ));
+    },
   },
 ];
 

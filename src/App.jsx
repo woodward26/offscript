@@ -1,6 +1,14 @@
 import { useState, useEffect, useRef } from "react";
 import { DevDiagnostics } from "./dev/DevDiagnostics.jsx";
 import { TripAlertBanner } from "./features/alerts/TripAlertBanner.jsx";
+import { ExpandableStopCard } from "./features/itinerary/ExpandableStopCard.jsx";
+import {
+  findAffectedStop,
+  focusAndScrollStop,
+  reconcileOpenStops,
+  stopIdentity,
+  toggleOpenStop,
+} from "./features/itinerary/stopExpansionState.js";
 import {
   alertDismissalKey,
   loadTripAlert,
@@ -756,9 +764,11 @@ function StopLink({ label, url }) {
   );
 }
 
-function Stop({ stop, last, city, date, covers = 0, isoDate = "", onUndo = null, claim = "", onClaim = null, spent = null, onLog = null, voteCount = 0, voted = false, onVote = null, onSwap = null, onMoveUp = null, onMoveDown = null, onResearch = null, researching = false, manualMutationLocked = false, isNow = false, anchorId = undefined }) {
+function Stop({ stop, dayIndex, stopIndex, expanded, onToggle, summaryRef, last, city, date, covers = 0, isoDate = "", onUndo = null, claim = "", onClaim = null, spent = null, onLog = null, voteCount = 0, voted = false, onVote = null, onSwap = null, onMoveUp = null, onMoveDown = null, onResearch = null, researching = false, manualMutationLocked = false, isNow = false, anchorId = undefined }) {
   const tone = BUZZ_COLOR[buzzTone(stop.buzz)];
-  const railBtn = { background: T.panelSoft, border: `1px solid ${T.line}`, color: T.inkDim, borderRadius: 6, width: 24, height: 20, fontSize: 10, lineHeight: 1, cursor: "pointer" };
+  const railBtn = { background: T.panelSoft, border: `1px solid ${T.line}`, color: T.inkDim, borderRadius: 8, minWidth: 44, minHeight: 44, fontSize: 12, lineHeight: 1, cursor: "pointer" };
+  const estimate = stop.cost || stop.price || stop.go?.c;
+  const badgeStyle = { border: `1px solid ${T.line}`, background: T.panelSoft };
   return (
     <div className="flex gap-4" id={anchorId}>
       {/* time rail */}
@@ -769,34 +779,50 @@ function Stop({ stop, last, city, date, covers = 0, isoDate = "", onUndo = null,
         >
           {stop.time}
         </div>
-        {(onMoveUp || onMoveDown) && (
-          <div className="flex gap-1 mt-1.5 no-print">
-            <button onClick={onMoveUp || undefined} disabled={manualMutationLocked || !onMoveUp} aria-disabled={manualMutationLocked || !onMoveUp} aria-label="Move venue to earlier slot"
-              style={{ ...railBtn, opacity: onMoveUp && !manualMutationLocked ? 1 : 0.25, cursor: onMoveUp && !manualMutationLocked ? "pointer" : "default" }}>▲</button>
-            <button onClick={onMoveDown || undefined} disabled={manualMutationLocked || !onMoveDown} aria-disabled={manualMutationLocked || !onMoveDown} aria-label="Move venue to later slot"
-              style={{ ...railBtn, opacity: onMoveDown && !manualMutationLocked ? 1 : 0.25, cursor: onMoveDown && !manualMutationLocked ? "pointer" : "default" }}>▼</button>
-          </div>
-        )}
         {!last && <div className="flex-1 w-px my-1 rail-line" style={{ background: `linear-gradient(${T.line}, transparent)` }} />}
       </div>
       {/* card column */}
       <div className="flex-1 mb-4" style={{ minWidth: 0 }}>
-        {stop.go && (
-          <div className="inline-flex items-center gap-1.5 text-xs mb-2 px-2.5 py-1 rounded-full"
-            style={{ background: T.panelSoft, border: `1px dashed ${T.line}`, color: T.inkDim, fontFamily: "'Space Grotesk',sans-serif" }}>
-            <span>{modeIcon(stop.go.m)}</span>
-            <span style={{ color: T.ink }}>{stop.go.m}</span>
-            {stop.go.t && <span>· {stop.go.t}</span>}
-            {stop.go.c && <span style={{ color: T.amber }}>· {stop.go.c}</span>}
-            {/(uber|lyft|ride|taxi|cab)/i.test(stop.go.m || "") && (
-              <a href={`https://m.uber.com/ul/?action=setPickup&pickup=my_location&dropoff%5Bformatted_address%5D=${encodeURIComponent(`${stop.name} ${city}`)}`}
-                target="_blank" rel="noreferrer" className="no-print" style={{ color: T.violet, fontWeight: 700, textDecoration: "none" }}>
-                · Book ↗
-              </a>
-            )}
-          </div>
-        )}
-        <div data-testid="itinerary-stop" data-stop-name={stop.name} className="rounded-xl p-4 stop-card" style={{ background: T.panel, border: `1px solid ${isNow ? T.coral : voteCount >= 2 ? T.amber + "88" : T.line}`, boxShadow: isNow ? `0 0 0 1px ${T.coral}40, 0 6px 24px ${T.coral}2e` : voteCount >= 2 ? `0 0 0 1px ${T.amber}26, 0 6px 22px ${T.amber}1f` : "none" }}>
+        <ExpandableStopCard
+          id={anchorId}
+          stopName={stop.name}
+          expanded={expanded}
+          onToggle={onToggle}
+          summaryRef={summaryRef}
+          accent={isNow ? "live" : voteCount >= 2 ? "favorite" : "default"}
+          summary={(
+            <>
+              <span className="stop-card-summary__eyebrow">Day {dayIndex + 1} · Stop {stopIndex + 1} · {stop.time}</span>
+              <span className="stop-card-summary__title">{TYPE_ICON[stop.type] || "📍"} {stop.name}</span>
+              <span className="stop-card-summary__meta">{stop.area || "Area to confirm"} · {stop.type || "stop"}</span>
+            </>
+          )}
+          badges={(
+            <>
+              <span className="stop-card-badge" style={badgeStyle}>{estimate ? `Est. ${estimate}` : "Cost varies"}</span>
+              <span className="stop-card-badge" style={{ ...badgeStyle, color: stop.rez ? T.amber : T.inkDim }}>{stop.rez ? "Booking needed" : "Walk-in likely"}</span>
+              <span className="stop-card-badge stop-card-badge--reserved" data-status-slot="allergy" aria-hidden="true" />
+              <span className="stop-card-badge stop-card-badge--reserved" data-status-slot="access" aria-hidden="true" />
+              {(voted || voteCount > 0) && <span className="stop-card-badge" style={{ ...badgeStyle, color: T.violet }}>👍 {voteCount || 1}{voted ? " · yours" : ""}</span>}
+              <span className="stop-card-badge" style={{ ...badgeStyle, color: stop.why ? tone : T.inkDim }}>{stop.why ? "Research confidence: high" : "Research pending"}</span>
+            </>
+          )}
+        >
+          {stop.go && (
+            <div className="inline-flex items-center gap-1.5 text-xs mb-3 px-2.5 py-1 rounded-full"
+              style={{ background: T.panelSoft, border: `1px dashed ${T.line}`, color: T.inkDim, fontFamily: "'Space Grotesk',sans-serif" }}>
+              <span>{modeIcon(stop.go.m)}</span>
+              <span style={{ color: T.ink }}>{stop.go.m}</span>
+              {stop.go.t && <span>· {stop.go.t}</span>}
+              {stop.go.c && <span style={{ color: T.amber }}>· {stop.go.c}</span>}
+              {/(uber|lyft|ride|taxi|cab)/i.test(stop.go.m || "") && (
+                <a href={`https://m.uber.com/ul/?action=setPickup&pickup=my_location&dropoff%5Bformatted_address%5D=${encodeURIComponent(`${stop.name} ${city}`)}`}
+                  target="_blank" rel="noreferrer" className="no-print" style={{ color: T.violet, fontWeight: 700, textDecoration: "none" }}>
+                  · Book ↗
+                </a>
+              )}
+            </div>
+          )}
           <div className="flex items-start justify-between gap-2 flex-wrap">
             <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
               <span className="text-lg font-bold" style={{ color: T.ink, fontFamily: "'Space Grotesk',sans-serif" }}>
@@ -805,6 +831,14 @@ function Stop({ stop, last, city, date, covers = 0, isoDate = "", onUndo = null,
               <span className="text-xs" style={{ color: T.inkDim }}>{stop.area}</span>
             </div>
             <div className="flex items-center gap-1.5 shrink-0 no-print">
+              {(onMoveUp || onMoveDown) && (
+                <>
+                  <button onClick={onMoveUp || undefined} disabled={manualMutationLocked || !onMoveUp} aria-disabled={manualMutationLocked || !onMoveUp} aria-label="Move venue to earlier slot"
+                    style={{ ...railBtn, opacity: onMoveUp && !manualMutationLocked ? 1 : 0.25, cursor: onMoveUp && !manualMutationLocked ? "pointer" : "default" }}>▲</button>
+                  <button onClick={onMoveDown || undefined} disabled={manualMutationLocked || !onMoveDown} aria-disabled={manualMutationLocked || !onMoveDown} aria-label="Move venue to later slot"
+                    style={{ ...railBtn, opacity: onMoveDown && !manualMutationLocked ? 1 : 0.25, cursor: onMoveDown && !manualMutationLocked ? "pointer" : "default" }}>▼</button>
+                </>
+              )}
               {onUndo && (
                 <button onClick={onUndo} disabled={manualMutationLocked} aria-disabled={manualMutationLocked} aria-label="Undo stop research" title="Back to the previous pick"
                   className="text-xs font-bold px-2 py-1 rounded-lg no-print"
@@ -882,7 +916,7 @@ function Stop({ stop, last, city, date, covers = 0, isoDate = "", onUndo = null,
           {stop.why && (
             <div className="no-print flex flex-wrap gap-2 mt-3">
               {onResearch && (
-                <button onClick={onResearch} disabled={researching}
+                <button onClick={onResearch} disabled={researching || manualMutationLocked} aria-disabled={researching || manualMutationLocked}
                   className="text-xs font-bold px-2.5 py-1 rounded-lg"
                   style={{ color: "#fff", background: researching ? T.panelSoft : "linear-gradient(120deg,#FF6B4A,#8B6CFF)", border: "none", fontFamily: "'Space Grotesk',sans-serif", cursor: researching ? "wait" : "pointer" }}>
                   {researching ? "Researching…" : "🔎 Research this pick"}
@@ -951,7 +985,7 @@ function Stop({ stop, last, city, date, covers = 0, isoDate = "", onUndo = null,
               </div>
             </details>
           )}
-        </div>
+        </ExpandableStopCard>
       </div>
     </div>
   );
@@ -1089,6 +1123,32 @@ export default function OffScript() {
   });
   const [phase, setPhase] = useState("form"); // form | loading | done
   const [days, setDays] = useState([]);
+  const [openStopByDay, setOpenStopByDay] = useState({});
+  const previousDaysRef = useRef(days);
+  const stopSummaryRefs = useRef(new Map());
+
+  useEffect(() => {
+    setOpenStopByDay((current) => reconcileOpenStops(current, previousDaysRef.current, days));
+    previousDaysRef.current = days;
+  }, [days]);
+
+  function toggleStop(dayIndex, stopIndex) {
+    setOpenStopByDay((current) => toggleOpenStop(current, dayIndex, stopIndex));
+  }
+
+  function registerStopSummary(dayIndex, stopIndex, element) {
+    const key = `${dayIndex}:${stopIndex}`;
+    if (element) stopSummaryRefs.current.set(key, element);
+    else stopSummaryRefs.current.delete(key);
+  }
+
+  function openAffectedStop(name, context = {}) {
+    const location = findAffectedStop(days, { ...context, name });
+    if (!location) return false;
+    const { dayIndex, stopIndex } = location;
+    setOpenStopByDay((current) => ({ ...current, [dayIndex]: stopIndex }));
+    return focusAndScrollStop(stopSummaryRefs.current.get(`${dayIndex}:${stopIndex}`));
+  }
   const [tripMeta, setTripMeta] = useState(null);
   const [autoPicked, setAutoPicked] = useState(false); // true when the current city came from the matchmaker
   const [progress, setProgress] = useState("");
@@ -1414,7 +1474,7 @@ export default function OffScript() {
     if (activeCode === "DEV") {
       setTripAlert({
         at: 1,
-        changed: [{ name: "Mock Night Market", note: "Mock hours changed" }],
+        changed: [{ name: "Dinner Mock", note: "Mock hours changed", dayIndex: 0, stopIndex: 2 }],
       });
       return () => { cancelled = true; };
     }
@@ -2004,6 +2064,24 @@ export default function OffScript() {
         .rise{animation:rise .55s cubic-bezier(.22,1,.36,1) both}
         .balance{text-wrap:balance}
         input:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid #B5A4FF;outline-offset:3px}
+        .stop-card-shell{overflow:hidden;border:1px solid rgba(139,108,255,.22);border-radius:16px;background:rgba(28,22,48,.86);transition:border-color .18s ease,box-shadow .18s ease,transform .18s ease}
+        .stop-card-shell:hover{border-color:rgba(139,108,255,.48);transform:translateY(-1px)}
+        .stop-card-shell[data-accent="live"]{border-color:#FF6B4A;box-shadow:0 0 0 1px rgba(255,107,74,.25),0 10px 28px rgba(255,107,74,.15)}
+        .stop-card-shell[data-accent="favorite"]{border-color:rgba(255,194,75,.54);box-shadow:0 0 0 1px rgba(255,194,75,.15),0 8px 24px rgba(255,194,75,.1)}
+        .stop-card-summary{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:14px;width:100%;min-height:72px;padding:14px 16px;border:0;background:linear-gradient(120deg,rgba(139,108,255,.08),rgba(255,107,74,.035));color:#F2EDFF;text-align:left;cursor:pointer;font-family:'Space Grotesk',sans-serif}
+        .stop-card-summary:hover{background:linear-gradient(120deg,rgba(139,108,255,.15),rgba(255,107,74,.07))}
+        .stop-card-summary__main{display:flex;min-width:0;flex-direction:column;gap:3px}
+        .stop-card-summary__eyebrow{color:#FFC24B;font-size:10px;font-weight:700;letter-spacing:.08em;text-transform:uppercase}
+        .stop-card-summary__title{overflow:hidden;color:#F2EDFF;font-size:17px;font-weight:700;text-overflow:ellipsis;white-space:nowrap}
+        .stop-card-summary__meta{overflow:hidden;color:#A79DC9;font-size:11px;text-overflow:ellipsis;text-transform:capitalize;white-space:nowrap}
+        .stop-card-summary__badges{display:flex;max-width:310px;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:5px}
+        .stop-card-badge{display:inline-flex;align-items:center;min-height:24px;padding:2px 7px;border-radius:999px;color:#A79DC9;font-size:10px;font-weight:700;white-space:nowrap}
+        .stop-card-badge--reserved:empty{min-width:24px;padding:0;visibility:hidden}
+        .stop-card-summary__chevron{display:grid;width:44px;height:44px;place-items:center;border:1px solid rgba(139,108,255,.25);border-radius:12px;color:#B5A4FF;font-size:20px;transition:transform .18s ease,background .18s ease}
+        .stop-card-shell.is-expanded .stop-card-summary__chevron{transform:rotate(180deg);background:rgba(139,108,255,.12)}
+        .stop-card-details{padding:16px;border-top:1px solid rgba(139,108,255,.18);animation:stopDetailsIn .18s ease both}
+        @keyframes stopDetailsIn{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+        @media (max-width:640px){.stop-card-summary{grid-template-columns:minmax(0,1fr) 44px;gap:9px;padding:12px}.stop-card-summary__badges{grid-column:1/-1;grid-row:2;max-width:none;justify-content:flex-start}.stop-card-summary__chevron{grid-column:2;grid-row:1}.stop-card-summary__title{font-size:15px}.stop-card-details{padding:12px}}
         @media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
         @media print{
           .no-print,details,a[target]{display:none!important}
@@ -2346,7 +2424,7 @@ export default function OffScript() {
                         <b style={{ color: T.amber }}>Up next {liveNext.time}</b> · {TYPE_ICON[liveNext.type] || "📍"} {liveNext.name}
                         {liveNext.go && <span style={{ color: T.inkDim }}> — {modeIcon(liveNext.go.m)} {liveNext.go.t}{liveNext.go.c ? ` · ${liveNext.go.c}` : ""}</span>}
                       </span>
-                      <button onClick={() => document.getElementById(`stop-${liveDayIdx}-${liveNext.j}`)?.scrollIntoView({ behavior: "smooth", block: "center" })}
+                      <button onClick={() => openAffectedStop(liveNext.name, { dayIndex: liveDayIdx, stopIndex: liveNext.j })}
                         className="text-xs font-bold px-3 py-1.5 rounded-lg shrink-0"
                         style={{ color: "#fff", background: "linear-gradient(120deg,#FF6B4A,#8B6CFF)", border: "none", cursor: "pointer" }}>
                         Jump ↓
@@ -2419,16 +2497,10 @@ export default function OffScript() {
                 }
                 setTripAlert(null);
               }}
-              onViewStop={(name) => {
-                const node = [...document.querySelectorAll("[data-stop-name]")]
-                  .find((element) => element.getAttribute("data-stop-name") === name);
-                node?.scrollIntoView({ behavior: "smooth", block: "center" });
-              }}
-              onRefreshDay={canRequestRevision ? (name) => {
-                const dayIndex = days.findIndex((day) =>
-                  day.stops?.some((stop) => stop.name === name),
-                );
-                if (dayIndex >= 0) refreshDay(dayIndex);
+              onViewStop={openAffectedStop}
+              onRefreshDay={canRequestRevision ? (name, context = {}) => {
+                const location = findAffectedStop(days, { ...context, name });
+                if (location) refreshDay(location.dayIndex);
               } : undefined}
             />
 
@@ -2545,7 +2617,11 @@ export default function OffScript() {
                       </div>
                     )}
                     {day.stops.map((s, j) => (
-                      <Stop key={j} stop={s} last={j === day.stops.length - 1} city={form.city} date={day.date}
+                      <Stop key={stopIdentity(s, day.stops, j)} stop={s} dayIndex={i} stopIndex={j}
+                        expanded={openStopByDay[i] === j}
+                        onToggle={() => toggleStop(i, j)}
+                        summaryRef={(element) => registerStopSummary(i, j, element)}
+                        last={j === day.stops.length - 1} city={form.city} date={day.date}
                         covers={Number(form.males) + Number(form.females) + Number(form.kids)}
                         isoDate={form.startDate ? new Date(new Date(form.startDate + "T12:00:00").getTime() + i * 86400000).toISOString().slice(0, 10) : ""}
                         onUndo={s.prevSelf ? () => undoStop(i, j) : null}
