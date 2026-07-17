@@ -31,21 +31,34 @@ export function DevDiagnostics({ active }) {
       if (pending.kind === "frame") cancelAnimationFrame(pending.id);
       else clearTimeout(pending.id);
     };
-    const check = () => setResults(runDevAssertions(document));
+    let checking = false;
+    let disposed = false;
+    let observer = null;
+    const workspace = document.querySelector('[data-testid="itinerary-workspace"]');
+    const observe = () => observer?.observe(workspace, { childList: true, subtree: true });
+    const check = async () => {
+      if (checking || disposed) return;
+      checking = true;
+      observer?.disconnect();
+      const nextResults = await runDevAssertions(document);
+      if (!disposed) setResults(nextResults);
+      checking = false;
+      if (!disposed) observe();
+    };
     let pending = schedule(check);
 
     // DEV features can mount in adjacent React effects. Recheck only when the
     // itinerary workspace changes so the panel cannot retain a stale red state.
-    const workspace = document.querySelector('[data-testid="itinerary-workspace"]');
-    const observer = workspace && globalThis.MutationObserver
+    observer = workspace && globalThis.MutationObserver
       ? new MutationObserver(() => {
           cancel(pending);
           pending = schedule(check);
         })
       : null;
-    observer?.observe(workspace, { childList: true, subtree: true });
+    observe();
 
     return () => {
+      disposed = true;
       observer?.disconnect();
       cancel(pending);
     };

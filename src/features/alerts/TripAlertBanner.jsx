@@ -81,6 +81,7 @@ export function TripAlertBanner({
       >
         <button
           type="button"
+          data-dev-action="view-affected-stop"
           style={actionStyle}
           onClick={() => onViewStop?.(first.name, first)}
         >

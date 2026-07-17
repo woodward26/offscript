@@ -12,10 +12,131 @@ function occurrenceAt(stops, index, fingerprint) {
   return occurrence;
 }
 
+function explicitStopId(stop) {
+  return stop?.id == null ? "" : String(stop.id).trim();
+}
+
+function duplicateIdOccurrence(stops, index, id, fingerprint) {
+  let occurrence = 0;
+  for (let cursor = 0; cursor < index; cursor += 1) {
+    if (
+      explicitStopId(stops[cursor]) === id
+      && stopFingerprint(stops[cursor]) === fingerprint
+    ) occurrence += 1;
+  }
+  return occurrence;
+}
+
 export function stopIdentity(stop, stops = [], index = 0) {
-  if (stop?.id != null && String(stop.id).trim()) return `id:${String(stop.id).trim()}`;
+  const id = explicitStopId(stop);
+  if (id) {
+    const duplicates = stops.filter((candidate) => explicitStopId(candidate) === id);
+    if (duplicates.length <= 1) return `id:${id}`;
+    const fingerprint = stopFingerprint(stop);
+    return `id:${id}:${fingerprint}:${duplicateIdOccurrence(stops, index, id, fingerprint)}`;
+  }
   const fingerprint = stopFingerprint(stop);
   return `stop:${fingerprint}:${occurrenceAt(stops, index, fingerprint)}`;
+}
+
+function dayLabel(day = {}) {
+  return [day.date, day.theme]
+    .map((value) => String(value || "").trim().toLocaleLowerCase())
+    .join("|");
+}
+
+function dayContentFingerprint(day = {}) {
+  return (day.stops || [])
+    .map((candidate) => `${explicitStopId(candidate)}:${stopFingerprint(candidate)}`)
+    .sort()
+    .join(";");
+}
+
+function dayIdentity(day, days = [], index = 0) {
+  const id = day?.id == null ? "" : String(day.id).trim();
+  const label = id ? `id:${id}` : `day:${dayLabel(day)}`;
+  const matching = days.filter((candidate) => {
+    const candidateId = candidate?.id == null ? "" : String(candidate.id).trim();
+    return id ? candidateId === id : !candidateId && dayLabel(candidate) === dayLabel(day);
+  });
+  if (matching.length <= 1) return label;
+  const content = dayContentFingerprint(day);
+  let occurrence = 0;
+  for (let cursor = 0; cursor < index; cursor += 1) {
+    const candidate = days[cursor];
+    const candidateId = candidate?.id == null ? "" : String(candidate.id).trim();
+    const sameLabel = id ? candidateId === id : !candidateId && dayLabel(candidate) === dayLabel(day);
+    if (sameLabel && dayContentFingerprint(candidate) === content) occurrence += 1;
+  }
+  return `${label}:${content}:${occurrence}`;
+}
+
+export function stopDomId(stop, stops, stopIndex, day, days, dayIndex) {
+  const context = encodeURIComponent(dayIdentity(day, days, dayIndex));
+  const identity = encodeURIComponent(stopIdentity(stop, stops, stopIndex));
+  return `stop-${context}-${identity}`;
+}
+
+export function moveStopWithinDay(day, stopIndex, direction) {
+  const targetIndex = stopIndex + direction;
+  const stops = day?.stops || [];
+  if (
+    !Number.isInteger(stopIndex)
+    || !Number.isInteger(targetIndex)
+    || stopIndex < 0
+    || targetIndex < 0
+    || stopIndex >= stops.length
+    || targetIndex >= stops.length
+  ) return day;
+
+  const source = stops[stopIndex];
+  const target = stops[targetIndex];
+  const sourceInTargetSlot = { ...source, time: target.time, go: undefined };
+  const targetInSourceSlot = { ...target, time: source.time, go: undefined };
+  return {
+    ...day,
+    stops: stops.map((candidate, index) => (
+      index === stopIndex
+        ? targetInSourceSlot
+        : index === targetIndex
+          ? sourceInTargetSlot
+          : candidate
+    )),
+    edited: true,
+  };
+}
+
+export function venueCostLabel(stop = {}) {
+  const value = [stop.venueCost, stop.estimatedCost, stop.cost, stop.price]
+    .find((candidate) => candidate != null && String(candidate).trim());
+  return value ? `Est. ${String(value).trim()}` : "Cost varies";
+}
+
+export function researchStatusLabel(stop = {}) {
+  const state = String(
+    stop.verification
+      ?? stop.verificationStatus
+      ?? stop.researchStatus
+      ?? stop.research?.verification
+      ?? "",
+  ).trim().toLocaleLowerCase();
+  if (
+    stop.verified === true
+    || stop.research?.verified === true
+    || ["verified", "confirmed"].includes(state)
+  ) return "Verified";
+  const hasSources = Array.isArray(stop.sources) && stop.sources.length > 0;
+  const hasEvidence = stop.evidence != null && String(stop.evidence).trim();
+  const hasResearchEvidence = stop.research?.evidence != null
+    && String(stop.research.evidence).trim();
+  if (
+    hasSources
+    || hasEvidence
+    || hasResearchEvidence
+    || (stop.w != null && String(stop.w).trim())
+    || ["partial", "some evidence", "researched"].includes(state)
+  ) return "Some evidence";
+  return "Not verified";
 }
 
 export function toggleOpenStop(current, dayIndex, stopIndex) {
@@ -32,36 +153,52 @@ function sameOpenState(a, b) {
 
 export function reconcileOpenStops(current, previousDays = [], nextDays = []) {
   const next = {};
-  Object.entries(current).forEach(([dayKey, openIndex]) => {
-    const dayIndex = Number(dayKey);
-    if (!Number.isInteger(openIndex)) {
-      next[dayIndex] = null;
-      return;
+  const unusedPrevious = new Set(
+    Object.entries(current)
+      .filter(([, openIndex]) => Number.isInteger(openIndex))
+      .map(([dayKey]) => Number(dayKey))
+      .filter((dayIndex) => previousDays[dayIndex]),
+  );
+
+  const daysCouldMatch = (previousDay, nextDay) => {
+    const previousId = previousDay?.id == null ? "" : String(previousDay.id).trim();
+    const nextId = nextDay?.id == null ? "" : String(nextDay.id).trim();
+    if (previousId || nextId) return Boolean(previousId && nextId && previousId === nextId);
+    if (previousDay?.date || nextDay?.date) {
+      if (previousDay?.date !== nextDay?.date) return false;
+      if (previousDay?.theme && nextDay?.theme) return previousDay.theme === nextDay.theme;
+      return true;
     }
-    const previousDay = previousDays[dayIndex];
-    const previousStops = previousDay?.stops || [];
-    const nextDayIndex = previousDay?.id != null && String(previousDay.id).trim()
-      ? nextDays.findIndex((day) => day?.id === previousDay.id)
-      : previousDay?.date
-        ? nextDays.findIndex((day) => day?.date === previousDay.date)
-        : previousDay?.theme
-          ? nextDays.findIndex((day) => day?.theme === previousDay.theme)
-          : (nextDays[dayIndex] ? dayIndex : -1);
-    if (nextDayIndex < 0) {
-      next[dayIndex] = null;
-      return;
-    }
-    const nextStops = nextDays[nextDayIndex]?.stops || [];
-    const previousStop = previousStops[openIndex];
-    if (!previousStop) {
-      next[nextDayIndex] = null;
-      return;
-    }
-    const identity = stopIdentity(previousStop, previousStops, openIndex);
-    const matchedIndex = nextStops.findIndex((candidate, index) => (
-      stopIdentity(candidate, nextStops, index) === identity
-    ));
-    next[nextDayIndex] = matchedIndex >= 0 ? matchedIndex : null;
+    if (previousDay?.theme || nextDay?.theme) return previousDay?.theme === nextDay?.theme;
+    return true;
+  };
+
+  nextDays.forEach((nextDay, nextDayIndex) => {
+    const nextStops = nextDay?.stops || [];
+    const candidates = [...unusedPrevious]
+      .filter((previousIndex) => daysCouldMatch(previousDays[previousIndex], nextDay))
+      .map((previousIndex) => {
+        const previousStops = previousDays[previousIndex]?.stops || [];
+        const openIndex = current[previousIndex];
+        const previousStop = previousStops[openIndex];
+        const identity = previousStop
+          ? stopIdentity(previousStop, previousStops, openIndex)
+          : "";
+        const matchedIndex = nextStops.findIndex((candidate, index) => (
+          stopIdentity(candidate, nextStops, index) === identity
+        ));
+        const sameObject = previousDays[previousIndex] === nextDay;
+        return { previousIndex, matchedIndex, sameObject };
+      })
+      .sort((a, b) => (
+        Number(b.matchedIndex >= 0) - Number(a.matchedIndex >= 0)
+        || Number(b.sameObject) - Number(a.sameObject)
+        || a.previousIndex - b.previousIndex
+      ));
+    const selected = candidates[0];
+    if (!selected) return;
+    unusedPrevious.delete(selected.previousIndex);
+    next[nextDayIndex] = selected.matchedIndex >= 0 ? selected.matchedIndex : null;
   });
   return sameOpenState(current, next) ? current : next;
 }
@@ -70,14 +207,30 @@ export function findAffectedStop(days = [], affected = {}) {
   const context = typeof affected === "string" ? { name: affected } : affected || {};
   const name = String(context.name || "");
   const stopId = context.stopId == null ? "" : String(context.stopId);
-  if (stopId) {
-    for (let dayIndex = 0; dayIndex < days.length; dayIndex += 1) {
-      const stopIndex = (days[dayIndex]?.stops || []).findIndex((stop) => String(stop?.id ?? "") === stopId);
-      if (stopIndex >= 0) return { dayIndex, stopIndex };
-    }
-  }
   const explicitDay = Number.isInteger(context.dayIndex) ? context.dayIndex : -1;
   const explicitStop = Number.isInteger(context.stopIndex) ? context.stopIndex : -1;
+  if (stopId) {
+    const idMatches = [];
+    for (let dayIndex = 0; dayIndex < days.length; dayIndex += 1) {
+      (days[dayIndex]?.stops || []).forEach((stop, stopIndex) => {
+        if (String(stop?.id ?? "") === stopId) idMatches.push({ dayIndex, stopIndex, stop });
+      });
+    }
+    if (idMatches.length === 1) {
+      const { dayIndex, stopIndex } = idMatches[0];
+      return { dayIndex, stopIndex };
+    }
+    if (idMatches.length > 1) {
+      const contextualMatches = idMatches.filter((match) => (
+        (explicitDay < 0 || match.dayIndex === explicitDay)
+        && (explicitStop < 0 || match.stopIndex === explicitStop)
+        && (!context.date || days[match.dayIndex]?.date === context.date)
+        && (!name || match.stop?.name === name)
+      ));
+      const selected = contextualMatches.length === 1 ? contextualMatches[0] : idMatches[0];
+      return { dayIndex: selected.dayIndex, stopIndex: selected.stopIndex };
+    }
+  }
   if (explicitDay >= 0 && explicitStop >= 0) {
     const candidate = days[explicitDay]?.stops?.[explicitStop];
     if (candidate && (!name || candidate.name === name)) {
@@ -90,9 +243,15 @@ export function findAffectedStop(days = [], affected = {}) {
     return context.date && day.date === context.date;
   });
   if (contextualDay >= 0) {
-    const stopIndex = (days[contextualDay].stops || []).findIndex((stop) => stop.name === name);
-    if (stopIndex >= 0) return { dayIndex: contextualDay, stopIndex };
+    const matches = (days[contextualDay].stops || [])
+      .map((stop, stopIndex) => ({ stop, stopIndex }))
+      .filter(({ stop }) => stop.name === name);
+    if (matches.length > 0 && (!stopId || matches.length === 1)) {
+      return { dayIndex: contextualDay, stopIndex: matches[0].stopIndex };
+    }
   }
+
+  if (stopId) return null;
 
   for (let dayIndex = 0; dayIndex < days.length; dayIndex += 1) {
     const stopIndex = (days[dayIndex]?.stops || []).findIndex((stop) => stop.name === name);
@@ -101,11 +260,22 @@ export function findAffectedStop(days = [], affected = {}) {
   return null;
 }
 
-export function focusAndScrollStop(element, scheduler = globalThis.requestAnimationFrame) {
+export function focusAndScrollStop(
+  element,
+  scheduler = globalThis.requestAnimationFrame,
+  matchMedia = globalThis.matchMedia,
+) {
   if (!element) return false;
   const reveal = () => {
+    let reducedMotion = false;
+    try {
+      reducedMotion = typeof matchMedia === "function"
+        && Boolean(matchMedia("(prefers-reduced-motion: reduce)")?.matches);
+    } catch {
+      reducedMotion = false;
+    }
     element.focus?.({ preventScroll: true });
-    element.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    element.scrollIntoView?.({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
   };
   if (typeof scheduler === "function") scheduler(reveal);
   else reveal();

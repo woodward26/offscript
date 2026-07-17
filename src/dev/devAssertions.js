@@ -42,12 +42,97 @@ export const DEV_ASSERTIONS = [
   },
 ];
 
-export function runDevAssertions(root = document) {
-  return DEV_ASSERTIONS.map(({ id, label, test }) => {
+function afterDomUpdate() {
+  return new Promise((resolve) => {
+    if (typeof globalThis.requestAnimationFrame === "function") {
+      globalThis.requestAnimationFrame(() => resolve());
+    } else {
+      setTimeout(resolve, 0);
+    }
+  });
+}
+
+function expansionSnapshot(root) {
+  return [...root.querySelectorAll(".stop-card-summary")]
+    .map((control) => ({
+      control,
+      expanded: control.getAttribute("aria-expanded") === "true",
+    }));
+}
+
+async function restoreExpansionSnapshot(snapshot) {
+  for (const { control, expanded } of snapshot) {
+    if (!expanded && control.getAttribute("aria-expanded") === "true") {
+      control.click();
+      await afterDomUpdate();
+    }
+  }
+  for (const { control, expanded } of snapshot) {
+    if (expanded && control.getAttribute("aria-expanded") !== "true") {
+      control.click();
+      await afterDomUpdate();
+    }
+  }
+}
+
+async function verifyStopToggle(root) {
+  const snapshot = expansionSnapshot(root);
+  const control = [...root.querySelectorAll(".stop-card-summary")]
+    .find((candidate) => (
+      candidate.getAttribute("aria-expanded") === "false"
+      && candidate.closest('[data-dev-alert-target="true"]') == null
+    ));
+  if (!control) return false;
+  const panelId = control.getAttribute("aria-controls");
+  if (!panelId) return false;
+  const findPanel = () => root.getElementById?.(panelId)
+    || [...root.querySelectorAll("[id]")].find((candidate) => candidate.id === panelId);
+  control.click();
+  await afterDomUpdate();
+  const expanded = control.getAttribute("aria-expanded") === "true"
+    && Boolean(findPanel());
+  await restoreExpansionSnapshot(snapshot);
+  return expanded && snapshot.every(({ control: candidate, expanded: wasExpanded }) => (
+    (candidate.getAttribute("aria-expanded") === "true") === wasExpanded
+  ));
+}
+
+async function verifyAlertNavigation(root) {
+  const snapshot = expansionSnapshot(root);
+  const action = root.querySelector('[data-dev-action="view-affected-stop"]');
+  const target = root.querySelector('[data-dev-alert-target="true"]');
+  const control = target?.querySelector(".stop-card-summary");
+  if (!action || !control) return false;
+  const previouslyFocused = root.activeElement || globalThis.document?.activeElement;
+  action.click();
+  await afterDomUpdate();
+  await afterDomUpdate();
+  const navigated = control.getAttribute("aria-expanded") === "true"
+    && globalThis.document?.activeElement === control;
+  await restoreExpansionSnapshot(snapshot);
+  if (previouslyFocused?.isConnected && typeof previouslyFocused.focus === "function") {
+    previouslyFocused.focus();
+  }
+  return navigated && snapshot.every(({ control: candidate, expanded }) => (
+    (candidate.getAttribute("aria-expanded") === "true") === expanded
+  ));
+}
+
+export async function runDevAssertions(root = document) {
+  const staticResults = DEV_ASSERTIONS.map(({ id, label, test }) => {
     try {
       return { id, label, passed: Boolean(test(root)) };
     } catch {
       return { id, label, passed: false };
     }
   });
+  let togglePassed = false;
+  let alertPassed = false;
+  try { togglePassed = await verifyStopToggle(root); } catch { togglePassed = false; }
+  try { alertPassed = await verifyAlertNavigation(root); } catch { alertPassed = false; }
+  return [
+    ...staticResults,
+    { id: "stop-toggle-behavior", label: "Stop expands and restores", passed: togglePassed },
+    { id: "alert-navigation-behavior", label: "Alert opens and focuses its stop", passed: alertPassed },
+  ];
 }

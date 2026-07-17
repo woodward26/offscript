@@ -5,9 +5,13 @@ import { ExpandableStopCard } from "./features/itinerary/ExpandableStopCard.jsx"
 import {
   findAffectedStop,
   focusAndScrollStop,
+  moveStopWithinDay,
   reconcileOpenStops,
+  researchStatusLabel,
+  stopDomId,
   stopIdentity,
   toggleOpenStop,
+  venueCostLabel,
 } from "./features/itinerary/stopExpansionState.js";
 import {
   alertDismissalKey,
@@ -764,10 +768,11 @@ function StopLink({ label, url }) {
   );
 }
 
-function Stop({ stop, dayIndex, stopIndex, expanded, onToggle, summaryRef, last, city, date, covers = 0, isoDate = "", onUndo = null, claim = "", onClaim = null, spent = null, onLog = null, voteCount = 0, voted = false, onVote = null, onSwap = null, onMoveUp = null, onMoveDown = null, onResearch = null, researching = false, manualMutationLocked = false, isNow = false, anchorId = undefined }) {
+function Stop({ stop, dayIndex, stopIndex, expanded, onToggle, summaryRef, last, city, date, covers = 0, isoDate = "", onUndo = null, claim = "", onClaim = null, spent = null, onLog = null, voteCount = 0, voted = false, onVote = null, onSwap = null, onMoveUp = null, onMoveDown = null, onResearch = null, researching = false, manualMutationLocked = false, isNow = false, anchorId = undefined, devAlertTarget = false }) {
   const tone = BUZZ_COLOR[buzzTone(stop.buzz)];
   const railBtn = { background: T.panelSoft, border: `1px solid ${T.line}`, color: T.inkDim, borderRadius: 8, minWidth: 44, minHeight: 44, fontSize: 12, lineHeight: 1, cursor: "pointer" };
-  const estimate = stop.cost || stop.price || stop.go?.c;
+  const costLabel = venueCostLabel(stop);
+  const researchLabel = researchStatusLabel(stop);
   const badgeStyle = { border: `1px solid ${T.line}`, background: T.panelSoft };
   return (
     <div className="flex gap-4" id={anchorId}>
@@ -789,6 +794,7 @@ function Stop({ stop, dayIndex, stopIndex, expanded, onToggle, summaryRef, last,
           expanded={expanded}
           onToggle={onToggle}
           summaryRef={summaryRef}
+          devAlertTarget={devAlertTarget}
           accent={isNow ? "live" : voteCount >= 2 ? "favorite" : "default"}
           summary={(
             <>
@@ -799,12 +805,12 @@ function Stop({ stop, dayIndex, stopIndex, expanded, onToggle, summaryRef, last,
           )}
           badges={(
             <>
-              <span className="stop-card-badge" style={badgeStyle}>{estimate ? `Est. ${estimate}` : "Cost varies"}</span>
+              <span className="stop-card-badge" style={badgeStyle}>{costLabel}</span>
               <span className="stop-card-badge" style={{ ...badgeStyle, color: stop.rez ? T.amber : T.inkDim }}>{stop.rez ? "Booking needed" : "Walk-in likely"}</span>
               <span className="stop-card-badge stop-card-badge--reserved" data-status-slot="allergy" aria-hidden="true" />
               <span className="stop-card-badge stop-card-badge--reserved" data-status-slot="access" aria-hidden="true" />
               {(voted || voteCount > 0) && <span className="stop-card-badge" style={{ ...badgeStyle, color: T.violet }}>👍 {voteCount || 1}{voted ? " · yours" : ""}</span>}
-              <span className="stop-card-badge" style={{ ...badgeStyle, color: stop.why ? tone : T.inkDim }}>{stop.why ? "Research confidence: high" : "Research pending"}</span>
+              <span className="stop-card-badge" style={{ ...badgeStyle, color: researchLabel === "Verified" ? tone : T.inkDim }}>{researchLabel}</span>
             </>
           )}
         >
@@ -1128,8 +1134,9 @@ export default function OffScript() {
   const stopSummaryRefs = useRef(new Map());
 
   useEffect(() => {
-    setOpenStopByDay((current) => reconcileOpenStops(current, previousDaysRef.current, days));
+    const previousDays = previousDaysRef.current;
     previousDaysRef.current = days;
+    setOpenStopByDay((current) => reconcileOpenStops(current, previousDays, days));
   }, [days]);
 
   function toggleStop(dayIndex, stopIndex) {
@@ -1926,16 +1933,9 @@ export default function OffScript() {
   // reorder: move a venue to an earlier/later time slot (times stay anchored; venues move)
   function moveStop(i, j, dir) {
     if (planningMutationIsLocked(generationInFlightRef, revisionInFlightRef)) return;
-    const k = j + dir;
     setDays((ds) => ds.map((d, x) => {
       if (x !== i) return d;
-      if (k < 0 || k >= d.stops.length) return d;
-      const VEN = ["name", "type", "area", "why", "tip", "buzz", "w", "ig", "top", "alt", "route"];
-      const a = d.stops[j], b = d.stops[k];
-      const na = { ...a }, nb = { ...b };
-      VEN.forEach((f) => { na[f] = b[f]; nb[f] = a[f]; });
-      na.go = undefined; nb.go = undefined; // travel-in estimates are stale after a reorder
-      return { ...d, stops: d.stops.map((s, y) => (y === j ? na : y === k ? nb : s)), edited: true };
+      return moveStopWithinDay(d, j, dir);
     }));
   }
 
@@ -2639,7 +2639,8 @@ export default function OffScript() {
                         researching={researchingStop === `${i}-${j}`}
                         manualMutationLocked={manualMutationLocked}
                         isNow={live && liveDayIdx === i && liveStopIdx === j}
-                        anchorId={`stop-${i}-${j}`} />
+                        devAlertTarget={activeCode === "DEV" && tripAlert?.changed?.[0]?.dayIndex === i && tripAlert?.changed?.[0]?.stopIndex === j}
+                        anchorId={stopDomId(s, day.stops, j, day, days, i)} />
                     ))}
                     <DayFooter stops={day.stops} city={form.city} budget={form.budget} origin={form.hotel} actuals={actuals} />
                     {Array.isArray(day.phr) && day.phr.length > 0 && (

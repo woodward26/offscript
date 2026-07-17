@@ -84,4 +84,21 @@ describe("ExpandableStopCard", () => {
 
     expect(summaryRef.current).toBe(screen.getByRole("button", { name: /Cafe/ }));
   });
+
+  it("exposes a deterministic DEV alert target without changing its accessible contract", () => {
+    render(
+      <ExpandableStopCard
+        id="stop-friday-cafe"
+        stopName="Cafe"
+        expanded={false}
+        onToggle={() => {}}
+        devAlertTarget
+        summary={<span>Cafe</span>}
+      >
+        Details
+      </ExpandableStopCard>,
+    );
+
+    expect(screen.getByTestId("itinerary-stop")).toHaveAttribute("data-dev-alert-target", "true");
+  });
 });

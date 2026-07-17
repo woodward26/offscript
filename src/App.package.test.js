@@ -146,10 +146,19 @@ describe("deployable v30 package", () => {
   it("controls one expanded stop per day and opens alerts without DOM searching", () => {
     expect(appSource).toContain("const [openStopByDay, setOpenStopByDay] = useState({})");
     expect(appSource).toContain("toggleOpenStop(current, dayIndex, stopIndex)");
-    expect(appSource).toContain("reconcileOpenStops(current, previousDaysRef.current, days)");
+    expect(appSource).toContain("const previousDays = previousDaysRef.current");
+    expect(appSource).toContain("previousDaysRef.current = days");
+    expect(appSource).toContain("reconcileOpenStops(current, previousDays, days)");
+    expect(appSource.indexOf("previousDaysRef.current = days")).toBeLessThan(appSource.indexOf("setOpenStopByDay((current) => reconcileOpenStops(current, previousDays, days))"));
     expect(appSource).toContain("onViewStop={openAffectedStop}");
     expect(appSource).toContain("focusAndScrollStop(stopSummaryRefs.current.get");
     expect(appSource).not.toContain('document.querySelectorAll("[data-stop-name]")');
+  });
+
+  it("moves complete stop records and renders collision-safe stable identities", () => {
+    expect(appSource).toContain("moveStopWithinDay(d, j, dir)");
+    expect(appSource).toContain("stopDomId(s, day.stops, j, day, days, i)");
+    expect(appSource).toContain("key={stopIdentity(s, day.stops, j)}");
   });
 
   it("keeps expandable stop cards accessible and motion-safe", () => {

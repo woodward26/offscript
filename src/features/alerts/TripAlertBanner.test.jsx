@@ -27,7 +27,9 @@ describe("TripAlertBanner", () => {
     expect(screen.getByTestId("trip-alert-banner")).toHaveTextContent(
       "Club Test",
     );
-    fireEvent.click(screen.getByRole("button", { name: "View affected stop" }));
+    const viewButton = screen.getByRole("button", { name: "View affected stop" });
+    expect(viewButton).toHaveAttribute("data-dev-action", "view-affected-stop");
+    fireEvent.click(viewButton);
     fireEvent.click(
       screen.getByRole("button", { name: "Refresh affected day" }),
     );

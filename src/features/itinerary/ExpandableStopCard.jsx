@@ -8,6 +8,7 @@ export function ExpandableStopCard({
   children,
   summaryRef,
   accent = "default",
+  devAlertTarget = false,
 }) {
   const panelId = `${id}-details`;
   const titleId = `${id}-title`;
@@ -17,6 +18,7 @@ export function ExpandableStopCard({
       data-testid="itinerary-stop"
       data-stop-name={stopName}
       data-accent={accent}
+      data-dev-alert-target={devAlertTarget ? "true" : undefined}
       className={`stop-card-shell${expanded ? " is-expanded" : ""}`}
     >
       <button
