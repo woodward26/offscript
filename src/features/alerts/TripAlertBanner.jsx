@@ -83,7 +83,9 @@ export function TripAlertBanner({
           type="button"
           data-dev-action="view-affected-stop"
           style={actionStyle}
-          onClick={() => onViewStop?.(first.name, first)}
+          onClick={(event) => onViewStop?.(first.name, first, {
+            suppressScroll: event.currentTarget.dataset.devSuppressScroll === "true",
+          })}
         >
           View affected stop
         </button>

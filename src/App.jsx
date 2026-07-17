@@ -1149,12 +1149,16 @@ export default function OffScript() {
     else stopSummaryRefs.current.delete(key);
   }
 
-  function openAffectedStop(name, context = {}) {
+  function openAffectedStop(name, context = {}, options = {}) {
     const location = findAffectedStop(days, { ...context, name });
     if (!location) return false;
     const { dayIndex, stopIndex } = location;
     setOpenStopByDay((current) => ({ ...current, [dayIndex]: stopIndex }));
-    return focusAndScrollStop(stopSummaryRefs.current.get(`${dayIndex}:${stopIndex}`));
+    return focusAndScrollStop(stopSummaryRefs.current.get(`${dayIndex}:${stopIndex}`),
+      undefined,
+      undefined,
+      options,
+    );
   }
   const [tripMeta, setTripMeta] = useState(null);
   const [autoPicked, setAutoPicked] = useState(false); // true when the current city came from the matchmaker

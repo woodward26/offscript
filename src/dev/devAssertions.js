@@ -75,6 +75,42 @@ async function restoreExpansionSnapshot(snapshot) {
   }
 }
 
+function scrollSnapshot(root, nodes) {
+  const elements = new Set();
+  const addAncestors = (node) => {
+    for (let current = node; current; current = current.parentElement) elements.add(current);
+  };
+  nodes.forEach(addAncestors);
+  [root.scrollingElement, root.documentElement, root.body].forEach((node) => {
+    if (node) elements.add(node);
+  });
+  const view = root.defaultView || globalThis.window;
+  return {
+    elements: [...elements].map((element) => ({
+      element,
+      left: element.scrollLeft,
+      top: element.scrollTop,
+    })),
+    view,
+    windowX: view?.scrollX,
+    windowY: view?.scrollY,
+  };
+}
+
+function restoreScrollSnapshot(snapshot) {
+  snapshot.elements.forEach(({ element, left, top }) => {
+    element.scrollLeft = left;
+    element.scrollTop = top;
+  });
+  const { view, windowX, windowY } = snapshot;
+  if (
+    typeof view?.scrollTo === "function"
+    && (view.scrollX !== windowX || view.scrollY !== windowY)
+  ) {
+    try { view.scrollTo(windowX, windowY); } catch { /* best-effort viewport restoration */ }
+  }
+}
+
 async function verifyStopToggle(root) {
   const snapshot = expansionSnapshot(root);
   const control = [...root.querySelectorAll(".stop-card-summary")]
@@ -104,14 +140,27 @@ async function verifyAlertNavigation(root) {
   const control = target?.querySelector(".stop-card-summary");
   if (!action || !control) return false;
   const previouslyFocused = root.activeElement || globalThis.document?.activeElement;
-  action.click();
-  await afterDomUpdate();
-  await afterDomUpdate();
-  const navigated = control.getAttribute("aria-expanded") === "true"
-    && globalThis.document?.activeElement === control;
-  await restoreExpansionSnapshot(snapshot);
-  if (previouslyFocused?.isConnected && typeof previouslyFocused.focus === "function") {
-    previouslyFocused.focus();
+  const scrolling = scrollSnapshot(root, [action, control]);
+  const hadSuppression = action.hasAttribute("data-dev-suppress-scroll");
+  const previousSuppression = action.getAttribute("data-dev-suppress-scroll");
+  let navigated = false;
+  try {
+    action.setAttribute("data-dev-suppress-scroll", "true");
+    action.click();
+    await afterDomUpdate();
+    await afterDomUpdate();
+    navigated = control.getAttribute("aria-expanded") === "true"
+      && globalThis.document?.activeElement === control;
+  } catch {
+    navigated = false;
+  } finally {
+    try { await restoreExpansionSnapshot(snapshot); } catch { /* report failure below */ }
+    if (previouslyFocused?.isConnected && typeof previouslyFocused.focus === "function") {
+      try { previouslyFocused.focus(); } catch { /* report failure below */ }
+    }
+    restoreScrollSnapshot(scrolling);
+    if (hadSuppression) action.setAttribute("data-dev-suppress-scroll", previousSuppression ?? "");
+    else action.removeAttribute("data-dev-suppress-scroll");
   }
   return navigated && snapshot.every(({ control: candidate, expanded }) => (
     (candidate.getAttribute("aria-expanded") === "true") === expanded

@@ -35,10 +35,17 @@ const fixture = (includeAlert = true) => {
       }
     });
   });
-  document.querySelector('[data-dev-action="view-affected-stop"]')?.addEventListener("click", () => {
+  const workspace = document.querySelector('[data-testid="itinerary-workspace"]');
+  const alertTarget = document.querySelector('[data-dev-alert-target="true"] .stop-card-summary');
+  alertTarget.scrollIntoView = vi.fn(() => {
+    workspace.scrollTop = 900;
+    workspace.scrollLeft = 300;
+  });
+  document.querySelector('[data-dev-action="view-affected-stop"]')?.addEventListener("click", (event) => {
     const target = document.querySelector('[data-dev-alert-target="true"] .stop-card-summary');
     if (target.getAttribute("aria-expanded") !== "true") target.click();
     target.focus();
+    if (event.currentTarget.dataset.devSuppressScroll !== "true") target.scrollIntoView();
   });
   return document;
 };
@@ -105,5 +112,51 @@ describe("DEV assertions", () => {
 
     expect(first).toHaveAttribute("aria-expanded", "true");
     expect(root.querySelector('[data-dev-alert-target="true"] .stop-card-summary')).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("restores focus and leaves viewport containers unmoved while checking alert navigation", async () => {
+    const root = fixture();
+    const workspace = root.querySelector('[data-testid="itinerary-workspace"]');
+    const first = root.querySelector(".stop-card-summary");
+    const target = root.querySelector('[data-dev-alert-target="true"] .stop-card-summary');
+    workspace.scrollTop = 37;
+    workspace.scrollLeft = 11;
+    first.focus();
+
+    const results = await runDevAssertions(root);
+
+    expect(results.find((item) => item.id === "alert-navigation-behavior")).toMatchObject({ passed: true });
+    expect(document.activeElement).toBe(first);
+    expect(workspace.scrollTop).toBe(37);
+    expect(workspace.scrollLeft).toBe(11);
+    expect(target.scrollIntoView).not.toHaveBeenCalled();
+    expect(root.querySelector('[data-dev-action="view-affected-stop"]')).not.toHaveAttribute("data-dev-suppress-scroll");
+  });
+
+  it("restores diagnostic suppression, focus, expansion, and scroll state when alert navigation throws", async () => {
+    const root = fixture();
+    const workspace = root.querySelector('[data-testid="itinerary-workspace"]');
+    const first = root.querySelector(".stop-card-summary");
+    const target = root.querySelector('[data-dev-alert-target="true"] .stop-card-summary');
+    const action = root.querySelector('[data-dev-action="view-affected-stop"]');
+    workspace.scrollTop = 21;
+    workspace.scrollLeft = 8;
+    first.click();
+    first.focus();
+    action.click = vi.fn(() => {
+      target.click();
+      target.focus();
+      throw new Error("diagnostic action failed");
+    });
+
+    const results = await runDevAssertions(root);
+
+    expect(results.find((item) => item.id === "alert-navigation-behavior")).toMatchObject({ passed: false });
+    expect(action).not.toHaveAttribute("data-dev-suppress-scroll");
+    expect(document.activeElement).toBe(first);
+    expect(first).toHaveAttribute("aria-expanded", "true");
+    expect(target).toHaveAttribute("aria-expanded", "false");
+    expect(workspace.scrollTop).toBe(21);
+    expect(workspace.scrollLeft).toBe(8);
   });
 });

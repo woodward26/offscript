@@ -70,6 +70,53 @@ describe("stop expansion state", () => {
     expect(reconcileOpenStops({ 0: 0 }, oldDays, reordered)).toEqual({ 1: 0 });
   });
 
+  it("preserves an open surviving stop when the same calendar day changes theme", () => {
+    const museum = stop("Museum", { id: "museum" });
+    const previous = [{ date: "2026-07-20", theme: "Culture", stops: [museum] }];
+    const refreshed = [{
+      date: "2026-07-20",
+      theme: "Rain plan",
+      stops: [{ ...museum, time: "11:00 AM" }],
+    }];
+
+    expect(reconcileOpenStops({ 0: 0 }, previous, refreshed)).toEqual({ 0: 0 });
+  });
+
+  it("uses the open stop to disambiguate duplicate dates even when themes change", () => {
+    const museum = stop("Museum", { id: "museum" });
+    const market = stop("Market", { id: "market" });
+    const previous = [
+      { date: "2026-07-20", theme: "Culture", stops: [museum] },
+      { date: "2026-07-20", theme: "Food", stops: [market] },
+    ];
+    const refreshed = [
+      { date: "2026-07-20", theme: "Storm snacks", stops: [{ ...market }] },
+      { date: "2026-07-20", theme: "Rain plan", stops: [{ ...museum }] },
+    ];
+
+    expect(reconcileOpenStops({ 0: 0 }, previous, refreshed)).toEqual({ 1: 0 });
+  });
+
+  it("reconciles missing-date days by stable theme without carrying into removed days", () => {
+    const museum = stop("Museum", { id: "museum" });
+    const market = stop("Market", { id: "market" });
+    const previous = [
+      { theme: "Culture", stops: [museum] },
+      { theme: "Markets", stops: [market] },
+    ];
+
+    expect(reconcileOpenStops(
+      { 0: 0 },
+      previous,
+      [{ theme: "Markets", stops: [{ ...market }] }, { theme: "Culture", stops: [{ ...museum }] }],
+    )).toEqual({ 1: 0 });
+    expect(reconcileOpenStops(
+      { 0: 0 },
+      previous,
+      [{ theme: "Markets", stops: [{ ...market }] }],
+    )).toEqual({});
+  });
+
   it("reconciles from surviving next days after a removal and reorder", () => {
     const removed = { id: "removed", date: "Friday", stops: [stop("Gone", { id: "gone" })] };
     const surviving = { id: "surviving", date: "Saturday", stops: [stop("Museum", { id: "museum" })] };
@@ -127,19 +174,19 @@ describe("stop expansion state", () => {
     expect(findAffectedStop(days, { name: "Missing" })).toBeNull();
   });
 
-  it("fails safely for a stale explicit stop id unless exact context corroborates the target", () => {
+  it("fails closed for a stale explicit stop id even when name or indexes still match", () => {
     const days = [
       { date: "Friday", stops: [stop("Market", { id: "current-market" })] },
       { date: "Saturday", stops: [stop("Market", { id: "other-market" })] },
     ];
 
     expect(findAffectedStop(days, { name: "Market", stopId: "stale-market" })).toBeNull();
-    expect(findAffectedStop(days, { name: "Market", stopId: "stale-market", dayIndex: 1, stopIndex: 0 })).toEqual({ dayIndex: 1, stopIndex: 0 });
-    expect(findAffectedStop(days, { name: "Market", stopId: "stale-market", date: "Friday" })).toEqual({ dayIndex: 0, stopIndex: 0 });
+    expect(findAffectedStop(days, { name: "Market", stopId: "stale-market", dayIndex: 1, stopIndex: 0 })).toBeNull();
+    expect(findAffectedStop(days, { name: "Market", stopId: "stale-market", date: "Friday" })).toBeNull();
     expect(findAffectedStop(days, { name: "Market" })).toEqual({ dayIndex: 0, stopIndex: 0 });
   });
 
-  it("uses explicit context to disambiguate duplicated stop ids", () => {
+  it("requires valid unique context to disambiguate duplicated stop ids", () => {
     const days = [
       { date: "Friday", stops: [stop("Market", { id: "duplicate-id" })] },
       { date: "Saturday", stops: [stop("Market", { id: "duplicate-id" })] },
@@ -151,6 +198,11 @@ describe("stop expansion state", () => {
       dayIndex: 1,
       stopIndex: 0,
     })).toEqual({ dayIndex: 1, stopIndex: 0 });
+    expect(findAffectedStop(days, { stopId: "duplicate-id" })).toBeNull();
+    expect(findAffectedStop(days, { name: "Market", stopId: "duplicate-id", dayIndex: 4, stopIndex: 0 })).toBeNull();
+    expect(findAffectedStop(days, { name: "Other", stopId: "duplicate-id", dayIndex: 1, stopIndex: 0 })).toBeNull();
+    expect(findAffectedStop(days, { name: "Market", stopId: "duplicate-id", date: "Saturday" })).toEqual({ dayIndex: 1, stopIndex: 0 });
+    expect(findAffectedStop(days, { name: "Market", stopId: "duplicate-id", date: "Sunday" })).toBeNull();
   });
 
   it("focuses and scrolls through animation frame with an immediate fallback", () => {
@@ -179,6 +231,20 @@ describe("stop expansion state", () => {
     const unsupported = { focus: vi.fn(), scrollIntoView: vi.fn() };
     focusAndScrollStop(unsupported, null, undefined);
     expect(unsupported.scrollIntoView).toHaveBeenCalledWith({ behavior: "smooth", block: "center" });
+  });
+
+  it("can focus without scrolling for side-effect-free diagnostics", () => {
+    const element = { focus: vi.fn(), scrollIntoView: vi.fn() };
+
+    focusAndScrollStop(
+      element,
+      (callback) => callback(),
+      () => ({ matches: false }),
+      { suppressScroll: true },
+    );
+
+    expect(element.focus).toHaveBeenCalledWith({ preventScroll: true });
+    expect(element.scrollIntoView).not.toHaveBeenCalled();
   });
 
   it("reports honest venue cost and research evidence badges", () => {

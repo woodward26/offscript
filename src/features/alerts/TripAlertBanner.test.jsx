@@ -37,7 +37,7 @@ describe("TripAlertBanner", () => {
       screen.getByRole("button", { name: "Dismiss trip alert" }),
     );
 
-    expect(onViewStop).toHaveBeenCalledWith("Club Test", alert.changed[0]);
+    expect(onViewStop).toHaveBeenCalledWith("Club Test", alert.changed[0], { suppressScroll: false });
     expect(onRefreshDay).toHaveBeenCalledWith("Club Test", alert.changed[0]);
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });
@@ -52,7 +52,18 @@ describe("TripAlertBanner", () => {
     render(<TripAlertBanner alert={contextualAlert} onViewStop={onViewStop} />);
     fireEvent.click(screen.getByRole("button", { name: "View affected stop" }));
 
-    expect(onViewStop).toHaveBeenCalledWith("Market", contextualAlert.changed[0]);
+    expect(onViewStop).toHaveBeenCalledWith("Market", contextualAlert.changed[0], { suppressScroll: false });
+  });
+
+  it("passes diagnostic scroll suppression only when the action is explicitly marked", () => {
+    const onViewStop = vi.fn();
+    render(<TripAlertBanner alert={alert} onViewStop={onViewStop} />);
+    const action = screen.getByRole("button", { name: "View affected stop" });
+    action.dataset.devSuppressScroll = "true";
+
+    fireEvent.click(action);
+
+    expect(onViewStop).toHaveBeenCalledWith("Club Test", alert.changed[0], { suppressScroll: true });
   });
 
   it("does not render without actionable changes", () => {

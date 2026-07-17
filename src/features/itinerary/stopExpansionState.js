@@ -153,31 +153,34 @@ function sameOpenState(a, b) {
 
 export function reconcileOpenStops(current, previousDays = [], nextDays = []) {
   const next = {};
-  const unusedPrevious = new Set(
-    Object.entries(current)
-      .filter(([, openIndex]) => Number.isInteger(openIndex))
-      .map(([dayKey]) => Number(dayKey))
-      .filter((dayIndex) => previousDays[dayIndex]),
-  );
+  const previousIndexes = Object.entries(current)
+    .filter(([, openIndex]) => Number.isInteger(openIndex))
+    .map(([dayKey]) => Number(dayKey))
+    .filter((dayIndex) => previousDays[dayIndex]);
 
   const daysCouldMatch = (previousDay, nextDay) => {
     const previousId = previousDay?.id == null ? "" : String(previousDay.id).trim();
     const nextId = nextDay?.id == null ? "" : String(nextDay.id).trim();
     if (previousId || nextId) return Boolean(previousId && nextId && previousId === nextId);
-    if (previousDay?.date || nextDay?.date) {
-      if (previousDay?.date !== nextDay?.date) return false;
-      if (previousDay?.theme && nextDay?.theme) return previousDay.theme === nextDay.theme;
-      return true;
+    const previousDate = String(previousDay?.date || "").trim().toLocaleLowerCase();
+    const nextDate = String(nextDay?.date || "").trim().toLocaleLowerCase();
+    if (previousDate || nextDate) {
+      return Boolean(previousDate && nextDate && previousDate === nextDate);
     }
-    if (previousDay?.theme || nextDay?.theme) return previousDay?.theme === nextDay?.theme;
+    const previousTheme = String(previousDay?.theme || "").trim().toLocaleLowerCase();
+    const nextTheme = String(nextDay?.theme || "").trim().toLocaleLowerCase();
+    if (previousTheme || nextTheme) {
+      return Boolean(previousTheme && nextTheme && previousTheme === nextTheme);
+    }
     return true;
   };
 
+  const edges = [];
   nextDays.forEach((nextDay, nextDayIndex) => {
     const nextStops = nextDay?.stops || [];
-    const candidates = [...unusedPrevious]
+    previousIndexes
       .filter((previousIndex) => daysCouldMatch(previousDays[previousIndex], nextDay))
-      .map((previousIndex) => {
+      .forEach((previousIndex) => {
         const previousStops = previousDays[previousIndex]?.stops || [];
         const openIndex = current[previousIndex];
         const previousStop = previousStops[openIndex];
@@ -188,17 +191,28 @@ export function reconcileOpenStops(current, previousDays = [], nextDays = []) {
           stopIdentity(candidate, nextStops, index) === identity
         ));
         const sameObject = previousDays[previousIndex] === nextDay;
-        return { previousIndex, matchedIndex, sameObject };
-      })
-      .sort((a, b) => (
-        Number(b.matchedIndex >= 0) - Number(a.matchedIndex >= 0)
-        || Number(b.sameObject) - Number(a.sameObject)
-        || a.previousIndex - b.previousIndex
-      ));
-    const selected = candidates[0];
-    if (!selected) return;
-    unusedPrevious.delete(selected.previousIndex);
-    next[nextDayIndex] = selected.matchedIndex >= 0 ? selected.matchedIndex : null;
+        const sameTheme = String(previousDays[previousIndex]?.theme || "").trim().toLocaleLowerCase()
+          === String(nextDay?.theme || "").trim().toLocaleLowerCase();
+        edges.push({ previousIndex, nextDayIndex, matchedIndex, sameObject, sameTheme });
+      });
+  });
+
+  edges.sort((a, b) => (
+    Number(b.matchedIndex >= 0) - Number(a.matchedIndex >= 0)
+    || Number(b.sameObject) - Number(a.sameObject)
+    || Number(b.sameTheme) - Number(a.sameTheme)
+    || Math.abs(a.previousIndex - a.nextDayIndex) - Math.abs(b.previousIndex - b.nextDayIndex)
+    || a.previousIndex - b.previousIndex
+    || a.nextDayIndex - b.nextDayIndex
+  ));
+
+  const usedPrevious = new Set();
+  const usedNext = new Set();
+  edges.forEach((edge) => {
+    if (usedPrevious.has(edge.previousIndex) || usedNext.has(edge.nextDayIndex)) return;
+    usedPrevious.add(edge.previousIndex);
+    usedNext.add(edge.nextDayIndex);
+    next[edge.nextDayIndex] = edge.matchedIndex >= 0 ? edge.matchedIndex : null;
   });
   return sameOpenState(current, next) ? current : next;
 }
@@ -227,9 +241,12 @@ export function findAffectedStop(days = [], affected = {}) {
         && (!context.date || days[match.dayIndex]?.date === context.date)
         && (!name || match.stop?.name === name)
       ));
-      const selected = contextualMatches.length === 1 ? contextualMatches[0] : idMatches[0];
-      return { dayIndex: selected.dayIndex, stopIndex: selected.stopIndex };
+      if (contextualMatches.length === 1) {
+        const selected = contextualMatches[0];
+        return { dayIndex: selected.dayIndex, stopIndex: selected.stopIndex };
+      }
     }
+    return null;
   }
   if (explicitDay >= 0 && explicitStop >= 0) {
     const candidate = days[explicitDay]?.stops?.[explicitStop];
@@ -264,6 +281,7 @@ export function focusAndScrollStop(
   element,
   scheduler = globalThis.requestAnimationFrame,
   matchMedia = globalThis.matchMedia,
+  { suppressScroll = false } = {},
 ) {
   if (!element) return false;
   const reveal = () => {
@@ -275,7 +293,9 @@ export function focusAndScrollStop(
       reducedMotion = false;
     }
     element.focus?.({ preventScroll: true });
-    element.scrollIntoView?.({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
+    if (!suppressScroll) {
+      element.scrollIntoView?.({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
+    }
   };
   if (typeof scheduler === "function") scheduler(reveal);
   else reveal();
