@@ -10,6 +10,7 @@
     "dev": "vite",
     "build": "vite build",
     "icons": "node scripts/generate-icons.mjs",
+    "legal": "node scripts/generate-legal-pages.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
     "check": "npm test && npm run build",
