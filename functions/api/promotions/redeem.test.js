@@ -15,6 +15,7 @@ import { onRequestPost } from "./redeem.js";
 
 const env = {
   OFFSCRIPT_ENV: "test",
+  LAUNCH_PROMOTIONS_ENABLED: "true",
   PROMO_CODE_SECRET: "a-secret-with-at-least-32-characters",
 };
 const now = new Date("2026-07-22T15:00:00Z");
@@ -46,6 +47,22 @@ beforeEach(() => {
 });
 
 describe("POST /api/promotions/redeem", () => {
+  it.each([undefined, "false", "TRUE", "1", true])("fails closed for promotions flag value %j before authentication or verification", async (value) => {
+    const response = await onRequestPost({
+      request: request(),
+      env: { ...env, LAUNCH_PROMOTIONS_ENABLED: value },
+    });
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(mocks.requireUser).not.toHaveBeenCalled();
+    expect(mocks.verifyTurnstile).not.toHaveBeenCalled();
+    expect(mocks.createAdminClient).not.toHaveBeenCalled();
+    await expect(response.json()).resolves.toEqual({
+      error: { code: "PROMOTIONS_DISABLED", message: "Promotions are not available yet." },
+    });
+  });
+
   it("authenticates and verifies a human before recording a trusted account/IP attempt", async () => {
     const admin = adminWithRpc(async (name) => {
       if (name === "ensure_promotion_week") return { data: [{ revision: 0, active: true }], error: null };
@@ -154,7 +171,10 @@ describe("POST /api/promotions/redeem", () => {
 
   it("fails closed when promotion secrets are missing", async () => {
     mocks.createAdminClient.mockReturnValue(adminWithRpc());
-    const response = await onRequestPost({ request: request(), env: { OFFSCRIPT_ENV: "test" } });
+    const response = await onRequestPost({
+      request: request(),
+      env: { OFFSCRIPT_ENV: "test", LAUNCH_PROMOTIONS_ENABLED: "true" },
+    });
     expect(response.status).toBe(503);
     await expect(response.json()).resolves.toMatchObject({ error: { code: "PROMO_UNAVAILABLE" } });
   });

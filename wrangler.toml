@@ -2,8 +2,10 @@ name = "offscript"
 compatibility_date = "2026-07-01"
 pages_build_output_dir = "dist"
 
-# Create the namespace first:  npx wrangler kv namespace create TRIPS
-# then paste the printed id below.
-[[kv_namespaces]]
-binding = "TRIPS"
-id = "PASTE_YOUR_KV_NAMESPACE_ID_HERE"
+[vars]
+# Launch gates are intentionally fail-closed. Change only through the staged runbook.
+LAUNCH_BILLING_ENABLED = "false"
+LAUNCH_PROMOTIONS_ENABLED = "false"
+
+# Configure the production TRIPS KV binding in Cloudflare Pages settings. Binding
+# identifiers and all secrets stay out of source control.

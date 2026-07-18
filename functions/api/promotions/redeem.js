@@ -1,5 +1,6 @@
 import { requireUser } from "../../_shared/auth.js";
 import { apiError, json, readJson } from "../../_shared/http.js";
+import { launchGateError } from "../../_shared/launch.js";
 import {
   derivePromoCode,
   easternWeekKey,
@@ -45,6 +46,12 @@ function databaseError(error) {
 }
 
 export async function onRequestPost({ request, env }) {
+  const launchError = launchGateError(env, {
+    flag: "LAUNCH_PROMOTIONS_ENABLED",
+    code: "PROMOTIONS_DISABLED",
+    message: "Promotions are not available yet.",
+  });
+  if (launchError) return launchError;
   try {
     const user = await requireUser(request, env);
     const body = await readJson(request, 512);

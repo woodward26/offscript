@@ -15,6 +15,7 @@ vi.mock("../../_shared/stripe.js", async (importOriginal) => ({
 import { onRequestPost } from "./session.js";
 
 const env = {
+  LAUNCH_BILLING_ENABLED: "true",
   STRIPE_SECRET_KEY: "sk_test_server_only",
   STRIPE_PRICE_SINGLE: "price_1",
   STRIPE_PRICE_THREE: "price_3",
@@ -39,6 +40,21 @@ beforeEach(() => {
 });
 
 describe("POST /api/checkout/session", () => {
+  it.each([undefined, "false", "TRUE", "1", true])("fails closed for billing flag value %j before authentication or Stripe", async (value) => {
+    const response = await onRequestPost({
+      request: checkoutRequest({ packageKey: "single" }),
+      env: { ...env, LAUNCH_BILLING_ENABLED: value },
+    });
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(mocks.requireUser).not.toHaveBeenCalled();
+    expect(mocks.createStripe).not.toHaveBeenCalled();
+    await expect(response.json()).resolves.toEqual({
+      error: { code: "CHECKOUT_DISABLED", message: "Checkout is not available yet." },
+    });
+  });
+
   it("creates an authenticated approved checkout without restricting dynamic payment methods", async () => {
     const create = vi.fn().mockResolvedValue({ url: "https://checkout.stripe.com/c/pay_123" });
     mocks.createStripe.mockReturnValue({ checkout: { sessions: { create } } });

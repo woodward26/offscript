@@ -18,6 +18,7 @@ import { onRequestPost as rotate } from "./rotate.js";
 import { onRequestPost as setActive } from "./disable.js";
 
 const env = {
+  LAUNCH_PROMOTIONS_ENABLED: "true",
   PROMO_CODE_SECRET: "a-secret-with-at-least-32-characters",
 };
 
@@ -39,6 +40,22 @@ beforeEach(() => {
 });
 
 describe("promotion administration APIs", () => {
+  it.each([undefined, "false", "TRUE", "1", true])("blocks promotion mutations for flag value %j before admin or database work", async (value) => {
+    const disabledEnv = { ...env, LAUNCH_PROMOTIONS_ENABLED: value };
+    const rotateResponse = await rotate({ request: request("/api/admin/promotions/rotate", {}), env: disabledEnv });
+    const activeResponse = await setActive({ request: request("/api/admin/promotions/disable", { active: false }), env: disabledEnv });
+
+    for (const response of [rotateResponse, activeResponse]) {
+      expect(response.status).toBe(503);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      await expect(response.clone().json()).resolves.toEqual({
+        error: { code: "PROMOTIONS_DISABLED", message: "Promotion changes are not available yet." },
+      });
+    }
+    expect(mocks.requireUser).not.toHaveBeenCalled();
+    expect(mocks.createAdminClient).not.toHaveBeenCalled();
+  });
+
   it("returns the current authorized code and never caches it", async () => {
     const rpc = vi.fn().mockResolvedValue({
       data: [{ revision: 2, active: true, redemption_count: 7, redemption_limit: 25 }], error: null,
