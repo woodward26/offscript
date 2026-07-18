@@ -6,7 +6,7 @@ const stopCardSource = readFileSync("src/features/itinerary/ExpandableStopCard.j
 
 describe("deployable v30 package", () => {
   it.each([
-    "function devMockTrip()",
+    "function devMockTrip(now = Date.now())",
     "function compareSwap(i)",
     "function rainproofDay(i)",
     "function loadFromHistory(id)",
@@ -77,7 +77,7 @@ describe("deployable v30 package", () => {
     expect(appSource).toContain('import { authenticatedFetch }');
     expect(appSource).toContain("onBuyTrips={() => setPricingOpen(true)}");
     expect(appSource).toContain("account?.balance?.total === 0");
-    expect(appSource).toContain('authenticatedFetch(fetch, session, "/api/checkout/session"');
+    expect(appSource).toContain('authenticatedFetch(fetchImpl, session, "/api/checkout/session"');
     expect(appSource).toContain("window.location.href = result.url");
     expect(appSource).toContain("reconcileCheckoutAttempt({");
     expect(appSource).toContain("saveCheckoutAttempt(sessionStorage");
@@ -131,12 +131,18 @@ describe("deployable v30 package", () => {
     expect(appSource).toContain('data-testid="compare-bar"');
     expect(appSource).toContain('data-testid="phrasebook"');
     expect(stopCardSource).toContain('className="stop-card-summary"');
-    expect(appSource).toContain('<DevDiagnostics active={activeCode === "DEV"}');
+    expect(appSource).toContain('<DevDiagnostics active={devMode && activeCode === "DEV"}');
+    expect(appSource).toContain('data-testid="account-state"');
+    expect(appSource).toContain('data-testid="credit-balance"');
+    expect(appSource).toContain('data-testid="pricing-panel"');
+    expect(appSource).toContain('data-testid="promo-redeemer"');
+    expect(appSource).toContain('data-testid="expandable-stop"');
+    expect(appSource).toContain("if (devMode && activeCode !== \"DEV\") activateDevTrip()");
   });
 
   it("allows itinerary stop cards to shrink inside mobile viewports", () => {
     expect(appSource).toContain(
-      '<div className="flex-1 mb-4" style={{ minWidth: 0 }}>',
+      '<div data-testid="expandable-stop" className="flex-1 mb-4" style={{ minWidth: 0 }}>',
     );
     expect(appSource).toContain(
       '<div className="flex items-start justify-between gap-2 flex-wrap">',

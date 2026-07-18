@@ -62,6 +62,23 @@ describe("AdminPromoPanel", () => {
     expect(fetchImpl).toHaveBeenCalledWith("/api/admin/promotions/current", expect.objectContaining({
       headers: expect.any(Headers),
     }));
+    expect(screen.getByTestId("admin-promo-state")).toHaveAttribute("data-load-state", "success");
+    expect(screen.getByTestId("admin-promo-state")).toHaveAttribute("data-code", "OS-ABCD-2345");
+    expect(screen.getByTestId("admin-promo-state")).toHaveAttribute("data-used", "7");
+    expect(screen.getByTestId("admin-promo-state")).toHaveAttribute("data-limit", "25");
+  });
+
+  it("does not expose successful diagnostic state while loading or after a load error", async () => {
+    let rejectLoad;
+    const pending = new Promise((_resolve, reject) => { rejectLoad = reject; });
+    const fetchImpl = vi.fn().mockReturnValue(pending);
+    render(<AdminPromoPanel session={session} account={account} fetchImpl={fetchImpl} />);
+    expect(screen.getByTestId("admin-promo-state")).toHaveAttribute("data-load-state", "loading");
+    expect(screen.getByTestId("admin-promo-state")).not.toHaveAttribute("data-code");
+    rejectLoad(new Error("offline"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("offline");
+    expect(screen.getByTestId("admin-promo-state")).toHaveAttribute("data-load-state", "error");
+    expect(screen.getByTestId("admin-promo-state")).not.toHaveAttribute("data-code");
   });
 
   it("copies the current code and toggles availability", async () => {

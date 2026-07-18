@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { runDevAssertions } from "./devAssertions.js";
 
 const buttonStyle = {
@@ -12,10 +12,22 @@ const buttonStyle = {
   padding: "7px 10px",
 };
 
-export function DevDiagnostics({ active }) {
+export function DevDiagnostics({ active, runAssertions = runDevAssertions }) {
   const [run, setRun] = useState(0);
   const [results, setResults] = useState([]);
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState("idle");
+  const copyTimerRef = useRef(null);
+  const copyOperationRef = useRef(0);
+  const mountedRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      copyOperationRef.current += 1;
+      if (copyTimerRef.current != null) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!active) {
@@ -32,37 +44,66 @@ export function DevDiagnostics({ active }) {
       else clearTimeout(pending.id);
     };
     let checking = false;
+    let dirty = false;
     let disposed = false;
     let observer = null;
+    const appContent = document.querySelector('[data-testid="app-content"]');
     const workspace = document.querySelector('[data-testid="itinerary-workspace"]');
-    const observe = () => observer?.observe(workspace, { childList: true, subtree: true });
-    const check = async () => {
-      if (checking || disposed) return;
-      checking = true;
-      observer?.disconnect();
-      const nextResults = await runDevAssertions(document);
-      if (!disposed) setResults(nextResults);
-      checking = false;
-      if (!disposed) observe();
+    const observedRoot = appContent || workspace;
+    let pending = null;
+    const scheduleCheck = () => {
+      if (disposed) return;
+      if (checking) {
+        dirty = true;
+        return;
+      }
+      cancel(pending);
+      pending = schedule(check);
     };
-    let pending = schedule(check);
+    const check = async () => {
+      pending = null;
+      if (checking || disposed) {
+        dirty = true;
+        return;
+      }
+      checking = true;
+      dirty = false;
+      try {
+        const nextResults = await runAssertions(document);
+        if (!disposed) setResults(nextResults);
+      } finally {
+        checking = false;
+        if (!disposed && dirty) scheduleCheck();
+      }
+    };
+    pending = schedule(check);
 
-    // DEV features can mount in adjacent React effects. Recheck only when the
-    // itinerary workspace changes so the panel cannot retain a stale red state.
-    observer = workspace && globalThis.MutationObserver
-      ? new MutationObserver(() => {
-          cancel(pending);
-          pending = schedule(check);
+    // Account and itinerary fixtures mount in adjacent React effects. Observe
+    // app content (not this sibling panel) so late fixtures cannot leave stale red.
+    observer = observedRoot && globalThis.MutationObserver
+      ? new MutationObserver((mutations) => {
+          const isDiagnosticMutation = (mutation) => (
+            mutation.target.closest?.('[data-testid="dev-diagnostics"]')
+            || (mutation.type === "attributes"
+              && mutation.attributeName === "aria-expanded"
+              && mutation.target.matches?.(".stop-card-summary"))
+            || (mutation.type === "attributes"
+              && mutation.attributeName === "data-dev-suppress-scroll")
+            || (mutation.type === "childList"
+              && mutation.target.closest?.('[data-testid="itinerary-stop"]'))
+          );
+          if (mutations.every(isDiagnosticMutation)) return;
+          scheduleCheck();
         })
       : null;
-    observe();
+    observer?.observe(observedRoot, { childList: true, subtree: true, attributes: true });
 
     return () => {
       disposed = true;
       observer?.disconnect();
       cancel(pending);
     };
-  }, [active, run]);
+  }, [active, run, runAssertions]);
 
   const passed = useMemo(
     () => results.length > 0 && results.every((result) => result.passed),
@@ -77,12 +118,25 @@ export function DevDiagnostics({ active }) {
   const accent = passed ? "#43D9A3" : "#FF6B4A";
 
   const copyReport = async () => {
+    const operation = copyOperationRef.current + 1;
+    copyOperationRef.current = operation;
+    if (copyTimerRef.current != null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
     try {
-      await navigator.clipboard?.writeText(report);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
+      if (typeof navigator.clipboard?.writeText !== "function") throw new Error("Clipboard unavailable");
+      await navigator.clipboard.writeText(report);
+      if (!mountedRef.current || copyOperationRef.current !== operation) return;
+      if (copyTimerRef.current != null) clearTimeout(copyTimerRef.current);
+      setCopyState("copied");
+      copyTimerRef.current = setTimeout(() => {
+        if (copyOperationRef.current !== operation) return;
+        copyTimerRef.current = null;
+        if (mountedRef.current) setCopyState("idle");
+      }, 1600);
     } catch {
-      setCopied(false);
+      if (mountedRef.current && copyOperationRef.current === operation) setCopyState("failed");
     }
   };
 
@@ -147,7 +201,7 @@ export function DevDiagnostics({ active }) {
           Run again
         </button>
         <button type="button" style={buttonStyle} onClick={copyReport} disabled={!results.length}>
-          {copied ? "Copied" : "Copy report"}
+          {copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy report"}
         </button>
       </div>
     </aside>

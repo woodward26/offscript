@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { formatMailtoHref } from "../../config/publicIdentity.js";
 
 function promotionalExpiration(account) {
   return account?.balance?.promotionalExpiresAt || null;
@@ -19,6 +20,7 @@ export function AccountMenu({
   onSignOut,
   onRefresh,
   onBuyTrips,
+  supportEmail,
 }) {
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
@@ -30,6 +32,7 @@ export function AccountMenu({
   const promotionCount = account?.balance?.promotional ?? 0;
   const expiration = formatExpiration(promotionalExpiration(account));
   const email = account?.user?.email || session?.user?.email || "Signed-in traveler";
+  const supportHref = formatMailtoHref(supportEmail);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -164,6 +167,7 @@ export function AccountMenu({
           <a role="menuitem" href="/privacy.html">Privacy</a>
           <a role="menuitem" href="/terms.html">Terms</a>
           <a role="menuitem" href="/acceptable-use.html">Acceptable use</a>
+          {supportHref && <a role="menuitem" href={supportHref}>Support</a>}
           <button role="menuitem" type="button" disabled={pending} onClick={signOut}>
             {pending ? "Signing out…" : "Sign out"}
           </button>

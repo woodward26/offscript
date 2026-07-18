@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from "react";
+import { formatMailtoHref, PUBLIC_SUPPORT_EMAIL } from "./config/publicIdentity.js";
 import { DevDiagnostics } from "./dev/DevDiagnostics.jsx";
 import { TripAlertBanner } from "./features/alerts/TripAlertBanner.jsx";
 import { ExpandableStopCard } from "./features/itinerary/ExpandableStopCard.jsx";
@@ -672,14 +673,22 @@ function datesBetween(start, end, cap = 10) {
 const cleanDays = (arr = []) => arr.map(({ prev, fromRefresh, ...d }) => ({ ...d, stops: (d.stops || []).map(({ prevSelf, ...s }) => s) }));
 
 // 🧪 dev harness data — load with trip code DEV; exercises rez, compare bar, undo, walk routes, non-USD costs
-function devMockTrip() {
+function devMockTrip(now = Date.now()) {
+  const start = new Date(now);
+  start.setUTCHours(12, 0, 0, 0);
+  start.setUTCDate(start.getUTCDate() + 1);
+  const end = new Date(start.getTime() + 86400000);
+  const dateLabel = (value) => value.toLocaleDateString("en-US", {
+    timeZone: "UTC", weekday: "long", month: "short", day: "numeric",
+  });
+  const isoDate = (value) => value.toISOString().slice(0, 10);
   const mk = (time, name, type, area, extra = {}) => ({
     time, name, type, area, why: "Mock stop for layout testing only", tip: "Not a real tip",
     buzz: "Dev mock", alt: [{ n: "Alt One", a: area, b: "mock" }, { n: "Alt Two", a: area, b: "mock" }, { n: "Alt Three", a: area, b: "mock" }],
     go: { m: "Metro", c: "€2.10", t: "9 min" }, ...extra,
   });
   const d1 = {
-    date: "Friday, Jan 1", theme: "Dev Day One", wx: { t: "21°/14°C", s: "sunny ☀️" }, live: true, enriched: true,
+    date: dateLabel(start), theme: "Dev Day One", wx: { t: "21°/14°C", s: "sunny ☀️" }, live: true, enriched: true,
     stops: [
       mk("11:00 AM", "Brunch Mock", "food", "Testville", { rez: "Book 2-3 wks ahead", top: "Eggs, Toast, Coffee" }),
       mk("2:00 PM", "Undoable Stop", "activity", "Testville", { prevSelf: mk("2:00 PM", "Original Pick", "activity", "Testville") }),
@@ -689,15 +698,15 @@ function devMockTrip() {
   };
   d1.phr = [{ p: "L'addition, s'il vous plaît", m: "the check, please" }, { p: "Une table pour quatre", m: "table for four" }, { p: "Merci beaucoup", m: "thanks a lot" }];
   const oldD2 = {
-    date: "Saturday, Jan 2", theme: "Old Version", wx: { t: "19°/12°C", s: "cloudy ☁️" }, live: true, enriched: true,
+    date: dateLabel(end), theme: "Old Version", wx: { t: "19°/12°C", s: "cloudy ☁️" }, live: true, enriched: true,
     stops: [mk("10:00 AM", "Old Cafe", "coffee", "Riverside"), mk("1:00 PM", "Old Walk", "walk", "Riverside", { route: ["Point A", "Point B", "Point C", "Point D"] }), mk("6:00 PM", "Old Dinner", "food", "Riverside"), mk("10:00 PM", "Old Bar", "drinks", "Riverside")],
   };
   const d2 = {
-    date: "Saturday, Jan 2", theme: "New Version (compare me)", wx: { t: "19°/12°C", s: "cloudy ☁️" }, live: true, enriched: true, fromRefresh: true, prev: oldD2,
+    date: dateLabel(end), theme: "New Version (compare me)", wx: { t: "19°/12°C", s: "cloudy ☁️" }, live: true, enriched: true, fromRefresh: true, prev: oldD2,
     stops: [mk("10:30 AM", "New Cafe", "coffee", "Harbor"), mk("1:30 PM", "New Museum", "activity", "Harbor"), mk("6:30 PM", "New Dinner", "food", "Harbor", { rez: "Book today" }), mk("10:30 PM", "New Bar", "drinks", "Harbor")],
   };
   return {
-    form: { city: "Devtown", startDate: "2026-01-01", endDate: "2026-01-02", males: 2, females: 2, kids: 0, budget: "$$", hotel: "Hotel Mock" },
+    form: { city: "Devtown", startDate: isoDate(start), endDate: isoDate(end), males: 2, females: 2, kids: 0, budget: "$$", hotel: "Hotel Mock" },
     tripMeta: { stayArea: "Testville (mock)", carRental: { rec: "No", why: "mock data" } },
     days: [d1, d2],
   };
@@ -787,7 +796,7 @@ function Stop({ stop, dayIndex, stopIndex, expanded, onToggle, summaryRef, last,
         {!last && <div className="flex-1 w-px my-1 rail-line" style={{ background: `linear-gradient(${T.line}, transparent)` }} />}
       </div>
       {/* card column */}
-      <div className="flex-1 mb-4" style={{ minWidth: 0 }}>
+      <div data-testid="expandable-stop" className="flex-1 mb-4" style={{ minWidth: 0 }}>
         <ExpandableStopCard
           id={anchorId}
           stopName={stop.name}
@@ -1114,7 +1123,7 @@ function planningTurnstileSiteKey() {
 }
 
 // ---------- main ----------
-export default function OffScript() {
+export default function OffScript({ devMode = false, fetchImpl = globalThis.fetch }) {
   const {
     session,
     account,
@@ -1188,7 +1197,7 @@ export default function OffScript() {
   const currentSessionRef = useRef(session);
   const priorSessionIdentityRef = useRef(planningSessionIdentity(session));
   currentSessionRef.current = session;
-  const turnstileSiteKey = planningTurnstileSiteKey();
+  const turnstileSiteKey = devMode ? "" : planningTurnstileSiteKey();
 
   function clearTripAssociation() {
     setTripId(null);
@@ -1303,7 +1312,7 @@ export default function OffScript() {
       if (!Number.isInteger(checkoutBaseline) || checkoutBaseline < 0) {
         throw new Error("Your credit balance could not be verified. Please try again.");
       }
-      const result = await authenticatedFetch(fetch, session, "/api/checkout/session", {
+      const result = await authenticatedFetch(fetchImpl, session, "/api/checkout/session", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ packageKey }),
@@ -1431,16 +1440,25 @@ export default function OffScript() {
     catch { setShareState("error"); }
   }
 
+  function activateDevTrip() {
+    const m = devMockTrip();
+    setForm((f) => ({ ...f, ...m.form }));
+    setTripMeta(m.tripMeta); setDays(m.days);
+    clearTripAssociation(); setPartialPreview(false);
+    setError(""); setPhase("done"); setShareState("idle"); setShareCode(""); setActiveCode("DEV");
+    setLoadCode("DEV"); setLoadErr(""); setLoadingCode(false);
+  }
+
   async function loadTrip() {
     const code = loadCode.trim().toUpperCase();
     if (!canOpenTripCode(code)) return;
-    if (code === "DEV") { // hidden dev harness: renders every UI state with mock data, zero API calls
-      const m = devMockTrip();
-      setForm((f) => ({ ...f, ...m.form }));
-      setTripMeta(m.tripMeta); setDays(m.days);
-      clearTripAssociation(); setPartialPreview(false);
-      setError(""); setPhase("done"); setShareState("idle"); setShareCode(""); setActiveCode("DEV");
-      setLoadErr(""); setLoadingCode(false);
+    if (code === "DEV") {
+      if (!devMode) {
+        setLoadErr("DEV diagnostics are available only from the exact ?t=DEV preview link.");
+        setLoadingCode(false);
+        return;
+      }
+      activateDevTrip();
       return;
     }
     setLoadErr(""); setLoadingCode(true);
@@ -1473,6 +1491,10 @@ export default function OffScript() {
   const [actuals, setActuals] = useState({});
   const [myVotes, setMyVotes] = useState({});
   const canVote = activeCode === "DEV" || (!!activeCode && typeof window !== "undefined" && !!window.storage);
+
+  useEffect(() => {
+    if (devMode && activeCode !== "DEV") activateDevTrip();
+  }, [devMode, activeCode]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2105,7 +2127,7 @@ export default function OffScript() {
         <div style={{ position: "absolute", bottom: "-22%", left: "-15%", width: "60vw", height: "60vw", maxWidth: 700, maxHeight: 700, borderRadius: "50%", background: "radial-gradient(circle, rgba(139,108,255,0.20), transparent 65%)", filter: "blur(70px)", animation: "drift2 34s ease-in-out infinite alternate" }} />
       </div>
 
-      <div className="max-w-2xl mx-auto px-4 py-8" style={{ position: "relative", zIndex: 1 }}>
+      <div data-testid="app-content" className="max-w-2xl mx-auto px-4 py-8" style={{ position: "relative", zIndex: 1 }}>
         {/* header */}
         <div className="mb-8 rise">
           <div className="flex items-start justify-between gap-3">
@@ -2122,31 +2144,57 @@ export default function OffScript() {
                 One-of-a-kind city itineraries, researched live from X, Reddit & the web — new openings and what locals actually do.
               </p>
             </div>
-            <AccountMenu
-              session={session}
-              account={account}
-              loading={authLoading}
-              onSignIn={requireSignIn}
-              onSignOut={signOut}
-              onRefresh={refreshAccount}
-              onBuyTrips={() => setPricingOpen(true)}
-            />
+            <div
+              data-testid="account-state"
+              data-account-id={account?.user?.id || ""}
+              data-admin={account?.user?.isAdmin === true ? "true" : "false"}
+            >
+              <AccountMenu
+                session={session}
+                account={account}
+                loading={authLoading}
+                onSignIn={requireSignIn}
+                onSignOut={signOut}
+                onRefresh={refreshAccount}
+                onBuyTrips={() => setPricingOpen(true)}
+                supportEmail={PUBLIC_SUPPORT_EMAIL}
+              />
+            </div>
           </div>
         </div>
 
+        {devMode && session && account && (
+          <section
+            data-testid="credit-balance"
+            data-total={account.balance?.total}
+            data-free={account.balance?.free}
+            data-paid={account.balance?.paid}
+            data-promotional={account.balance?.promotional}
+            aria-label="DEV credit fixture"
+            className="rise rounded-xl px-4 py-3 mb-3 text-xs"
+            style={{ background: T.panel, border: `1px solid ${T.line}`, color: T.inkDim }}
+          >
+            <b style={{ color: T.ink }}>DEV account:</b> {account.user.email} · admin · {account.balance.total} credits
+            ({account.balance.free} free, {account.balance.paid} paid, {account.balance.promotional} promotional)
+          </section>
+        )}
+
         {session && account && (
           <div className="rise" style={{ animationDelay: "45ms" }}>
-            <AdminPromoPanel session={session} account={account} />
-            <PromoRedeemer
-              session={session}
-              siteKey={turnstileSiteKey}
-              onRedeemed={(_result, initiatingSession) => refreshAccount(initiatingSession)}
-            />
+            <AdminPromoPanel session={session} account={account} fetchImpl={fetchImpl} />
+            <div data-testid="promo-redeemer">
+              <PromoRedeemer
+                session={session}
+                siteKey={turnstileSiteKey}
+                fetchImpl={fetchImpl}
+                onRedeemed={(_result, initiatingSession) => refreshAccount(initiatingSession)}
+              />
+            </div>
           </div>
         )}
 
-        {session && account && (pricingOpen || account?.balance?.total === 0) && (
-          <div ref={pricingRef} className="rise no-print" style={{ scrollMarginTop: 16 }}>
+        {session && account && (devMode || pricingOpen || account?.balance?.total === 0) && (
+          <div data-testid="pricing-panel" ref={pricingRef} className="rise no-print" style={{ scrollMarginTop: 16 }}>
             {account?.balance?.total === 0 && (
               <p className="text-sm mb-2" style={{ color: T.amber, fontFamily: "'Space Grotesk',sans-serif" }}>
                 You used your available credit. Choose a pack to plan the next trip.
@@ -2677,8 +2725,16 @@ export default function OffScript() {
             )}
           </div>
         )}
+        <footer className="no-print mt-10 pt-6 flex flex-wrap justify-center gap-x-4 gap-y-2 text-xs"
+          style={{ borderTop: `1px solid ${T.line}`, color: T.inkDim, fontFamily: "'Space Grotesk',sans-serif" }}>
+          <a href="/privacy.html" style={{ color: "inherit" }}>Privacy</a>
+          <a href="/terms.html" style={{ color: "inherit" }}>Terms</a>
+          <a href="/refunds.html" style={{ color: "inherit" }}>Refunds</a>
+          <a href="/acceptable-use.html" style={{ color: "inherit" }}>Acceptable use</a>
+          {PUBLIC_SUPPORT_EMAIL && <a href={formatMailtoHref(PUBLIC_SUPPORT_EMAIL)} style={{ color: "inherit" }}>Support</a>}
+        </footer>
       </div>
-      <DevDiagnostics active={activeCode === "DEV"} />
+      <DevDiagnostics active={devMode && activeCode === "DEV"} />
     </div>
   );
 }

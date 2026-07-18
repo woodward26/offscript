@@ -140,6 +140,31 @@ describe("AccountMenu", () => {
     await waitFor(() => expect(onSignOut).toHaveBeenCalledTimes(1));
   });
 
+  it("shows support only when a validated deployment address is supplied", async () => {
+    const { rerender } = render(
+      <AccountMenu
+        session={{ user: { email: "friend@example.com" } }}
+        account={{ balance: { total: 1 } }}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /1 credit/i }));
+    expect(screen.queryByRole("menuitem", { name: "Support" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /1 credit/i }));
+
+    rerender(
+      <AccountMenu
+        session={{ user: { email: "friend@example.com" } }}
+        account={{ balance: { total: 1 } }}
+        supportEmail="help@example.com"
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /1 credit/i }));
+    expect(await screen.findByRole("menuitem", { name: "Support" })).toHaveAttribute(
+      "href",
+      "mailto:help@example.com",
+    );
+  });
+
   it("renders Buy trips only when a working action is supplied", async () => {
     const onBuyTrips = vi.fn();
     render(

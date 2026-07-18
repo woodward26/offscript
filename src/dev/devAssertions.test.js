@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { runDevAssertions } from "./devAssertions.js";
 
 const fixture = (includeAlert = true) => {
+  document.head.innerHTML = '<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">';
   document.body.innerHTML = `
     <main data-testid="offscript-app">
       <section data-testid="itinerary-workspace">
@@ -13,6 +14,12 @@ const fixture = (includeAlert = true) => {
         </article>
         <div data-testid="compare-bar"></div>
         <div data-testid="phrasebook"></div>
+        <div data-testid="account-state" data-account-id="dev-user" data-admin="true"></div>
+        <div data-testid="credit-balance" data-total="4" data-free="1" data-paid="0" data-promotional="3"></div>
+        <div data-testid="pricing-panel"><button aria-label="Buy 1 trip for $4.99"></button><button aria-label="Buy 3 trips for $11.99"></button><button aria-label="Buy 10 trips for $29.99"></button></div>
+        <div data-testid="admin-promo-state" data-load-state="success" data-code="OS-DEMO-2031" data-used="7" data-limit="25"></div>
+        <div data-testid="promo-redeemer"></div>
+        <div data-testid="expandable-stop"></div>
         ${includeAlert ? '<div data-testid="trip-alert-banner"><button data-dev-action="view-affected-stop">View affected stop</button></div>' : ""}
       </section>
     </main>`;
@@ -51,6 +58,14 @@ const fixture = (includeAlert = true) => {
 };
 
 describe("DEV assertions", () => {
+  it.each(["account-state", "credit-balance", "pricing-panel", "admin-promotion", "promo-redeemer", "expandable-stop"])(
+    "verifies %s",
+    async (id) => {
+      const result = (await runDevAssertions(fixture())).find((item) => item.id === id);
+      expect(result).toEqual(expect.objectContaining({ id, passed: true }));
+    },
+  );
+
   it("passes every static and behavioral contract for the complete fixture", async () => {
     const root = fixture();
     const first = root.querySelector(".stop-card-summary");
@@ -82,6 +97,48 @@ describe("DEV assertions", () => {
       passed: false,
       label: "Alert banner mounted",
     });
+  });
+
+  it("reports malformed paid-launch fixtures instead of accepting their containers", async () => {
+    const root = fixture();
+    root.querySelector('[data-testid="account-state"]').dataset.admin = "false";
+    root.querySelector('[data-testid="credit-balance"]').dataset.total = "99";
+    root.querySelector('[data-testid="pricing-panel"] button').remove();
+    root.querySelector('[data-testid="admin-promo-state"]').dataset.limit = "24";
+
+    const results = await runDevAssertions(root);
+    for (const id of ["account-state", "credit-balance", "pricing-panel", "admin-promotion"]) {
+      expect(results.find((item) => item.id === id)).toMatchObject({ passed: false });
+    }
+  });
+
+  it.each(["loading", "error"])("fails promotion diagnostics while the admin panel is %s", async (state) => {
+    const root = fixture();
+    root.querySelector('[data-testid="admin-promo-state"]').dataset.loadState = state;
+    expect((await runDevAssertions(root)).find((item) => item.id === "admin-promotion"))
+      .toMatchObject({ passed: false });
+  });
+
+  it("restores expansion, focus, and scroll when a stop toggle or frame throws", async () => {
+    const root = fixture();
+    const workspace = root.querySelector('[data-testid="itinerary-workspace"]');
+    const first = root.querySelector(".stop-card-summary");
+    const target = root.querySelector('[data-dev-alert-target="true"] .stop-card-summary');
+    target.click();
+    target.focus();
+    workspace.scrollTop = 41;
+    const originalFrame = globalThis.requestAnimationFrame;
+    globalThis.requestAnimationFrame = () => { throw new Error("frame failed"); };
+    try {
+      const result = (await runDevAssertions(root)).find((item) => item.id === "stop-toggle-behavior");
+      expect(result).toMatchObject({ passed: false });
+      expect(target).toHaveAttribute("aria-expanded", "true");
+      expect(first).toHaveAttribute("aria-expanded", "false");
+      expect(document.activeElement).toBe(target);
+      expect(workspace.scrollTop).toBe(41);
+    } finally {
+      globalThis.requestAnimationFrame = originalFrame;
+    }
   });
 
   it("fails when the card does not actually expand", async () => {

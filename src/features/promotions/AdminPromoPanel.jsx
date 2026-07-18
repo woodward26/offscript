@@ -40,6 +40,7 @@ export function AdminPromoPanel({ session, account, fetchImpl = globalThis.fetch
   const sessionRef = useRef(session);
   sessionRef.current = session;
   const isAdmin = account?.user?.isAdmin === true;
+  const loadState = promotion ? "success" : (busy ? "loading" : (error ? "error" : "idle"));
 
   useEffect(() => {
     const operationId = ++operationRef.current;
@@ -128,7 +129,16 @@ export function AdminPromoPanel({ session, account, fetchImpl = globalThis.fetch
   }
 
   return (
-    <section className="offscript-admin-promo no-print" aria-labelledby="offscript-admin-promo-title" aria-busy={busy}>
+    <section
+      className="offscript-admin-promo no-print"
+      aria-labelledby="offscript-admin-promo-title"
+      aria-busy={busy}
+      data-testid="admin-promo-state"
+      data-load-state={loadState}
+      data-code={promotion?.code}
+      data-used={promotion?.usedCount}
+      data-limit={promotion?.limit}
+    >
       <style>{adminCss}</style>
       <div className="offscript-admin-heading">
         <div><span>ADMIN · WEEKLY ACCESS</span><h2 id="offscript-admin-promo-title">Friends &amp; family control</h2></div>
